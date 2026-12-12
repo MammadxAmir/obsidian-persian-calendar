@@ -31,6 +31,10 @@ export default class CalendarBodyRender {
 		this.gridService = new GridService(calendarState, setting, getCustomEvents);
 	}
 
+	public destroy(): void {
+		this.tooltip.destroy();
+	}
+
 	public renderContent(contentEl: HTMLElement, _local: TLocale = "fa") {
 		const { jYearState, jMonthState } = this.calendarState.getJState();
 		this.renderWeekNumbers(contentEl, { jy: jYearState, jm: jMonthState });
@@ -96,8 +100,7 @@ export default class CalendarBodyRender {
 
 		setIcon(weekHeader, "refresh-ccw");
 
-		const iconEl = weekHeader.querySelector("svg");
-		iconEl?.addEventListener("click", (e) => {
+		weekHeader.addEventListener("click", (e) => {
 			e.stopPropagation();
 			void this.onRefresh();
 			Notice(t("notice.success.refreshView"), getDirection());
@@ -127,12 +130,14 @@ export default class CalendarBodyRender {
 			return cached;
 		};
 
+		const isFa = this.setting.language === "fa";
+
 		for (let i = 0; i < weekNumbers.length; i++) {
 			const { jy: weekYear, weekNumber } = weekNumbers[i];
 
 			const weekEl = weekNumbersEl.createDiv({
 				cls: "persian-calendar__week-number",
-				text: toFaNumber(weekNumber),
+				text: isFa ? toFaNumber(weekNumber) : String(weekNumber),
 			});
 
 			if (!getWeeksWithNotes(weekYear).includes(weekNumber)) {

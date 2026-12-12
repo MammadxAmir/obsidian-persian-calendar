@@ -50,11 +50,11 @@
 
 <div align="center">
 
-| تنظیم                                                | الگو                                         | نتیجه                                     |
-| ---------------------------------------------------- | -------------------------------------------- | ----------------------------------------- |
+| تنظیم                                               | الگو                                         | نتیجه                                     |
+| --------------------------------------------------- | -------------------------------------------- | ----------------------------------------- |
 | مسیر پوشه · نشانه‌های تاریخ را داخل براکت بگذارید    | <code dir="ltr">Journal/[jYYYY]/Daily</code> | <code dir="ltr">Journal/1405/Daily</code> |
 | نام فایل روزنوشت · نشانه‌های تاریخ را مستقیم بنویسید | <code dir="ltr">jYYYY-jMM-jDD</code>         | <code dir="ltr">1405-09-01</code>         |
-| نام فایل روزنوشت · متن ثابت را داخل براکت بگذارید    | <code dir="ltr">[Daily] YYYY-MM-DD</code>    | <code dir="ltr">Daily 2026-11-22</code>   |
+| نام فایل روزنوشت · متن ثابت را داخل براکت بگذارید   | <code dir="ltr">[Daily] YYYY-MM-DD</code>    | <code dir="ltr">Daily 2026-11-22</code>   |
 
 </div>
 
@@ -66,19 +66,19 @@
 
 <div align="center">
 
-| نشانه                                                                               | معنی                                 | نوع یادداشت                      | نمونه برای ۱ آذر ۱۴۰۵                                       |
-| ----------------------------------------------------------------------------------- | ------------------------------------ | -------------------------------- | ----------------------------------------------------------- |
-| <code dir="ltr">jYYYY</code>، <code dir="ltr">jYY</code>                            | سال شمسی، چهار یا دو رقم             | همهٔ مسیرها؛ نام روزنوشت          | <code dir="ltr">1405</code>، <code dir="ltr">05</code>      |
-| <code dir="ltr">jMMMM</code>، <code dir="ltr">jMMM</code>                           | نام کامل یا کوتاه ماه شمسی           | همهٔ مسیرها؛ نام روزنوشت          | Azar                                                        |
-| <code dir="ltr">jMM</code>، <code dir="ltr">jM</code>                               | شمارهٔ ماه شمسی، با صفر یا بدون صفر   | همهٔ مسیرها؛ نام روزنوشت          | <code dir="ltr">09</code>، <code dir="ltr">9</code>         |
-| <code dir="ltr">jDD</code>، <code dir="ltr">jD</code>                               | شمارهٔ روز شمسی، با صفر یا بدون صفر   | همهٔ مسیرها؛ نام روزنوشت          | <code dir="ltr">01</code>، <code dir="ltr">1</code>         |
-| <code dir="ltr">jQQQQ</code>، <code dir="ltr">jQQ</code>، <code dir="ltr">jQ</code> | نام فصل یا شمارهٔ فصل شمسی            | همهٔ مسیرها؛ نام روزنوشت          | Autumn ،<code dir="ltr">03</code>، <code dir="ltr">3</code> |
+| نشانه                                                                               | معنی                                | نوع یادداشت                      | نمونه برای ۱ آذر ۱۴۰۵                                       |
+| ----------------------------------------------------------------------------------- | ----------------------------------- | -------------------------------- | ----------------------------------------------------------- |
+| <code dir="ltr">jYYYY</code>، <code dir="ltr">jYY</code>                            | سال شمسی، چهار یا دو رقم            | همهٔ مسیرها؛ نام روزنوشت          | <code dir="ltr">1405</code>، <code dir="ltr">05</code>      |
+| <code dir="ltr">jMMMM</code>، <code dir="ltr">jMMM</code>                           | نام کامل یا کوتاه ماه شمسی          | همهٔ مسیرها؛ نام روزنوشت          | Azar                                                        |
+| <code dir="ltr">jMM</code>، <code dir="ltr">jM</code>                               | شمارهٔ ماه شمسی، با صفر یا بدون صفر  | همهٔ مسیرها؛ نام روزنوشت          | <code dir="ltr">09</code>، <code dir="ltr">9</code>         |
+| <code dir="ltr">jDD</code>، <code dir="ltr">jD</code>                               | شمارهٔ روز شمسی، با صفر یا بدون صفر  | همهٔ مسیرها؛ نام روزنوشت          | <code dir="ltr">01</code>، <code dir="ltr">1</code>         |
+| <code dir="ltr">jQQQQ</code>، <code dir="ltr">jQQ</code>، <code dir="ltr">jQ</code> | نام فصل یا شمارهٔ فصل شمسی           | همهٔ مسیرها؛ نام روزنوشت          | Autumn ،<code dir="ltr">03</code>، <code dir="ltr">3</code> |
 | <code dir="ltr">YYYY</code>، <code dir="ltr">YY</code>                              | سال میلادی، چهار یا دو رقم           | همهٔ مسیرها؛ نام روزنوشت          | <code dir="ltr">2026</code>، <code dir="ltr">26</code>      |
 | <code dir="ltr">MMMM</code>، <code dir="ltr">MMM</code>                             | نام کامل یا کوتاه ماه میلادی         | همهٔ مسیرها؛ نام روزنوشت          | November، Nov                                               |
 | <code dir="ltr">MM</code>، <code dir="ltr">M</code>                                 | شمارهٔ ماه میلادی، با صفر یا بدون صفر | همهٔ مسیرها؛ نام روزنوشت          | <code dir="ltr">11</code>                                   |
 | <code dir="ltr">DD</code>، <code dir="ltr">D</code>                                 | شمارهٔ روز میلادی، با صفر یا بدون صفر | همهٔ مسیرها؛ نام روزنوشت          | <code dir="ltr">22</code>                                   |
-| <code dir="ltr">DDDD</code>                                                         | نام روز هفته                         | همهٔ مسیرها؛ نام روزنوشت          | Sunday                                                      |
-| <code dir="ltr">ww</code>، <code dir="ltr">w</code>                                 | شمارهٔ هفته با صفر یا بدون صفر        | مسیر روزانه و هفتگی؛ نام روزنوشت | <code dir="ltr">36</code>                                   |
+| <code dir="ltr">DDDD</code>                                                         | نام روز هفته                        | همهٔ مسیرها؛ نام روزنوشت          | Sunday                                                      |
+| <code dir="ltr">ww</code>، <code dir="ltr">w</code>                                 | شمارهٔ هفته با صفر یا بدون صفر       | مسیر روزانه و هفتگی؛ نام روزنوشت | <code dir="ltr">36</code>                                   |
 
 </div>
 
@@ -115,10 +115,10 @@ pc-links:
 
 | یادداشت مادر | مقدارهای مجاز در <code dir="ltr">pc-auto-link</code> |
 | ------------ | ---------------------------------------------------- |
-| هفته‌نوشت    | `daily`                                              |
-| ماه‌نوشت     | `daily`، `weekly`                                    |
-| فصل‌نوشت     | `daily`، `weekly`، `monthly`                         |
-| سال‌نوشت     | `daily`، `weekly`، `monthly`، `seasonal`             |
+| هفته‌نوشت     | `daily`                                              |
+| ماه‌نوشت      | `daily`، `weekly`                                    |
+| فصل‌نوشت      | `daily`، `weekly`، `monthly`                         |
+| سال‌نوشت      | `daily`، `weekly`، `monthly`، `seasonal`             |
 
 </div>
 
@@ -137,9 +137,9 @@ pc-links:
 <div dir="ltr">
 
 ```text
-{{تاریخ شمسی یادداشت}}
-{{روز هفته یادداشت}}
-{{مناسبت یادداشت}}
+{{note:jYYYY-jMM-jDD}}
+{{note:DDDD}}
+{{note:events}}
 ```
 
 </div>
@@ -153,35 +153,35 @@ pc-links:
 <details>
 <summary>فهرست عبارت‌های معنادار</summary>
 
-از عبارت‌های مربوط به تاریخ یا دورهٔ یادداشت استفاده کنید، یا با عبارت‌های زمان جاری مقدارهای امروز را هنگام جایگزینی ثبت کنید. مبنای محاسبهٔ روزهای گذشته و باقی‌مانده، تاریخ یادداشت است و اگر تاریخ یادداشت قابل تشخیص نباشد، تاریخ امروز به کار می‌رود.
+از <code dir="ltr">{{note:FORMAT}}</code> برای تاریخ یا دورهٔ یادداشت، از <code dir="ltr">{{now:FORMAT}}</code> برای تاریخ و زمان جاری و از <code dir="ltr">{{HH:mm:ss}}</code> برای ساعت جاری تهران استفاده کنید.
 
 #### عبارات وابسته به روزنوشت
 
-<code dir="ltr">{{تاریخ شمسی یادداشت}}</code>، <code dir="ltr">{{تاریخ میلادی یادداشت}}</code>، <code dir="ltr">{{تاریخ قمری یادداشت}}</code>، <code dir="ltr">{{روز هفته یادداشت}}</code>، <code dir="ltr">{{روز ماه یادداشت}}</code>، <code dir="ltr">{{مناسبت یادداشت}}</code>
+<code dir="ltr">{{note:jYYYY-jMM-jDD}}</code>، <code dir="ltr">{{note:YYYY-MM-DD}}</code>، <code dir="ltr">{{note:iYYYY-iMM-iDD}}</code>، <code dir="ltr">{{note:DDDD}}</code>، <code dir="ltr">{{note:jD}}</code>، <code dir="ltr">{{note:events}}</code>
 
 #### عبارات وابسته به هفته
 
-<code dir="ltr">{{هفته یادداشت}}</code>، <code dir="ltr">{{شماره هفته یادداشت}}</code>، <code dir="ltr">{{اول هفته}}</code>، <code dir="ltr">{{آخر هفته}}</code>
+<code dir="ltr">{{note:week.id}}</code>، <code dir="ltr">{{note:w}}</code>، <code dir="ltr">{{note:week.start:YYYY-MM-DD}}</code>، <code dir="ltr">{{note:week.end:YYYY-MM-DD}}</code>
 
 #### عبارات وابسته به ماه
 
-<code dir="ltr">{{ماه یادداشت}}</code>، <code dir="ltr">{{نام ماه یادداشت}}</code>، <code dir="ltr">{{اول ماه}}</code>، <code dir="ltr">{{آخر ماه}}</code>
+<code dir="ltr">{{note:jYYYY-jMM}}</code>، <code dir="ltr">{{note:jMMMM}}</code>، <code dir="ltr">{{note:month.start:YYYY-MM-DD}}</code>، <code dir="ltr">{{note:month.end:YYYY-MM-DD}}</code>
 
 #### عبارات وابسته به فصل
 
-<code dir="ltr">{{فصل یادداشت}}</code>، <code dir="ltr">{{نام فصل یادداشت}}</code>، <code dir="ltr">{{اول فصل}}</code>، <code dir="ltr">{{آخر فصل}}</code>
+<code dir="ltr">{{note:jYYYY-[S]jQ}}</code>، <code dir="ltr">{{note:jQQQQ}}</code>، <code dir="ltr">{{note:season.start:YYYY-MM-DD}}</code>، <code dir="ltr">{{note:season.end:YYYY-MM-DD}}</code>
 
 #### عبارات وابسته به سال
 
-<code dir="ltr">{{سال یادداشت}}</code>، <code dir="ltr">{{اول سال}}</code>، <code dir="ltr">{{آخر سال}}</code>
-
-#### عبارات زمان جاری
-
-<code dir="ltr">{{تاریخ شمسی جاری}}</code>، <code dir="ltr">{{تاریخ میلادی جاری}}</code>، <code dir="ltr">{{تاریخ قمری جاری}}</code>، <code dir="ltr">{{روز هفته جاری}}</code>، <code dir="ltr">{{روز ماه جاری}}</code>، <code dir="ltr">{{هفته جاری}}</code>، <code dir="ltr">{{شماره هفته جاری}}</code>، <code dir="ltr">{{نام ماه جاری}}</code>، <code dir="ltr">{{ماه جاری}}</code>، <code dir="ltr">{{نام فصل جاری}}</code>، <code dir="ltr">{{فصل جاری}}</code>، <code dir="ltr">{{سال جاری}}</code>، <code dir="ltr">{{مناسبت جاری}}</code>
+<code dir="ltr">{{note:jYYYY}}</code>، <code dir="ltr">{{note:year.start:YYYY-MM-DD}}</code>، <code dir="ltr">{{note:year.end:YYYY-MM-DD}}</code>
 
 #### روزهای گذشته و باقی‌مانده
 
-<code dir="ltr">{{روزهای گذشته سال}}</code>، <code dir="ltr">{{روزهای باقیمانده سال}}</code>، <code dir="ltr">{{روزهای گذشته فصل}}</code>، <code dir="ltr">{{روزهای باقیمانده فصل}}</code>، <code dir="ltr">{{روزهای گذشته ماه}}</code>، <code dir="ltr">{{روزهای باقیمانده ماه}}</code>
+<code dir="ltr">{{note:year.elapsed}}</code>، <code dir="ltr">{{note:year.remaining}}</code>، <code dir="ltr">{{note:season.elapsed}}</code>، <code dir="ltr">{{note:season.remaining}}</code>، <code dir="ltr">{{note:month.elapsed}}</code>، <code dir="ltr">{{note:month.remaining}}</code>
+
+#### تاریخ و زمان جاری
+
+<code dir="ltr">{{now:jYYYY-jMM-jDD}}</code>، <code dir="ltr">{{now:YYYY-MM-DD}}</code>، <code dir="ltr">{{now:iYYYY-iMM-iDD}}</code>، <code dir="ltr">{{now:DDDD}}</code>، <code dir="ltr">{{now:events}}</code>، <code dir="ltr">{{HH:mm:ss}}</code>، <code dir="ltr">{{HH:mm}}</code>
 
 </details>
 
@@ -199,7 +199,7 @@ pc-links:
 
 <div align="center">
 
-| نمونه               | یک‌باره                | سالانه            |
+| نمونه               | یک‌باره                 | سالانه             |
 | ------------------- | ---------------------- | ----------------- |
 | نوروز               | {+1405-01-01}          | {+01-01}          |
 | ناهار تولد          | {+1405-06-15 13:30}    | {+06-15 13:30}    |
@@ -212,16 +212,16 @@ pc-links:
 
 <div align="center">
 
-| کاربرد                      | کلیدهای داخل <code dir="ltr">{+…}</code>                                                                        |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| ساعت                        | `ساعت`، `دقیقه`، `ثانیه`                                                                                        |
-| تاریخ شمسی                  | `سال شمسی`، `نام ماه شمسی`، `شماره ماه شمسی`، `روز ماه شمسی`                                                    |
-| تاریخ میلادی                | `سال میلادی`، `نام ماه میلادی`، `شماره ماه میلادی`، `روز ماه میلادی`                                            |
-| تاریخ قمری                  | `سال قمری`، `نام ماه قمری`، `شماره ماه قمری`، `روز ماه قمری`                                                    |
-| روز هفته و دوره             | `نام روز`، `شماره روز هفته`، `هفته سال`، `هفته ماه شمسی`، `فصل`، `شماره فصل`                                    |
-| شمار روزها                  | `تعداد روز سال شمسی`، `تعداد روز ماه شمسی`، `روز سال شمسی`، `روز فصل`                                           |
+| کاربرد                    | کلیدهای داخل <code dir="ltr">{+…}</code>                                                                        |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| ساعت                      | `ساعت`، `دقیقه`، `ثانیه`                                                                                        |
+| تاریخ شمسی                | `سال شمسی`، `نام ماه شمسی`، `شماره ماه شمسی`، `روز ماه شمسی`                                                    |
+| تاریخ میلادی               | `سال میلادی`، `نام ماه میلادی`، `شماره ماه میلادی`، `روز ماه میلادی`                                                |
+| تاریخ قمری                | `سال قمری`، `نام ماه قمری`، `شماره ماه قمری`، `روز ماه قمری`                                                    |
+| روز هفته و دوره           | `نام روز`، `شماره روز هفته`، `هفته سال`، `هفته ماه شمسی`، `فصل`، `شماره فصل`                                    |
+| شمار روزها                | `تعداد روز سال شمسی`، `تعداد روز ماه شمسی`، `روز سال شمسی`، `روز فصل`                                           |
 | زمان باقی‌مانده یا سپری‌شده | `روز باقی سال شمسی`، `روز باقی ماه شمسی`، `روز باقی فصل`، `روز باقی هفته`، `دقیقه مانده روز`، `دقیقه گذشته روز` |
-| درصد سپری‌شده               | `درصد سال شمسی`، `درصد فصل`، `درصد ماه شمسی`، `درصد هفته`، `درصد روز`                                           |
+| درصد سپری‌شده              | `درصد سال شمسی`، `درصد فصل`، `درصد ماه شمسی`، `درصد هفته`، `درصد روز`                                           |
 | مناسبت‌ها و تعطیلات         | `مناسبت`، `تعداد مناسبت`، `تعطیل`                                                                               |
 
 </div>

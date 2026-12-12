@@ -1,5 +1,5 @@
 import { defineConfig, globalIgnores } from "eslint/config";
-import prettier from "eslint-config-prettier/flat";
+import disableFormattingRules from "eslint-config-prettier/flat";
 import obsidianmd from "eslint-plugin-obsidianmd";
 import globals from "globals";
 
@@ -7,20 +7,20 @@ export default defineConfig(
 	globalIgnores(["main.js"]),
 	...obsidianmd.configs.recommended,
 	{
-		files: ["src/**/*.ts"],
+		files: ["src/**/*.{ts,mts,cts}"],
 		languageOptions: { globals: globals.browser },
 		rules: { "no-console": "warn" },
 	},
 	{
-		files: ["**/*.{js,mjs,ts}"],
+		files: ["**/*.{js,mjs,cjs,ts,mts,cts}"],
 		rules: { eqeqeq: "error", "prefer-const": "error" },
 	},
 	{
-		files: ["**/*.ts"],
+		files: ["**/*.{ts,mts,cts}"],
 		languageOptions: {
 			parserOptions: {
 				projectService: {
-					allowDefaultProject: ["vitest.config.ts", "scripts/get-release-notes.ts"],
+					allowDefaultProject: ["vitest.config.mts", "scripts/get-release-notes.ts"],
 				},
 				tsconfigRootDir: import.meta.dirname,
 			},
@@ -32,5 +32,5 @@ export default defineConfig(
 			],
 		},
 	},
-	prettier,
+	disableFormattingRules,
 );

@@ -1,10 +1,15 @@
 import type { App, PluginManifest, WorkspaceLeaf } from "obsidian";
-import { Plugin, setIcon } from "obsidian";
+import { Plugin } from "obsidian";
 import { setAdapter } from "persian-holidays";
-import { DatePicker, NoteNavigation } from "src/components";
+import {
+	NoteNavigation,
+	PlaceholderDeprecationModal,
+	PlaceholderMigrationModal,
+} from "src/components";
+import { registerDatePickerPropertyInjector } from "src/components/DatePicker/propertyInjector";
 
 import { DEFAULT_SETTING } from "./constants";
-import { onLocalChange, setLocal, t } from "./languages";
+import { setLocal } from "./languages";
 import {
 	ApiService,
 	applySettingsMigrations,
@@ -32,10 +37,9 @@ export default class PersianCalendarPlugin extends Plugin {
 	noteService!: NoteService;
 	periodicLinks!: PeriodicNoteLinker;
 	noteNavigation!: NoteNavigation;
-	placeholder: Placeholder;
-	liveExpression: LiveExpression;
+	placeholder!: Placeholder;
+	liveExpression!: LiveExpression;
 	dateSuggester?: SmartDateLinker;
-	datePicker!: DatePicker;
 	api!: ReturnType<ApiService["build"]>;
 
 	// Managers
@@ -45,11 +49,13 @@ export default class PersianCalendarPlugin extends Plugin {
 	versionChecker!: VersionChecker;
 
 	private apiService!: ApiService;
+	private cleanupDatePickerInjector?: () => void;
+	private hasShownPlaceholderDeprecationModalThisSession = false;
+	private activePlaceholderDeprecationModal: PlaceholderDeprecationModal | null = null;
+	private activePlaceholderMigrationModal: PlaceholderMigrationModal | null = null;
 
 	constructor(app: App, manifest: PluginManifest) {
 		super(app, manifest);
-		this.placeholder = new Placeholder(this);
-		this.liveExpression = new LiveExpression(this);
 	}
 
 	async onload() {
@@ -84,6 +90,13 @@ export default class PersianCalendarPlugin extends Plugin {
 			});
 			this.noteNavigation.refreshAll();
 
+			if (
+				!this.setting.dismissPlaceholderDeprecationNotice &&
+				!this.hasShownPlaceholderDeprecationModalThisSession
+			) {
+				this.showPlaceholderDeprecationModal();
+			}
+
 			if (this.app.workspace.getLeavesOfType("persian-calendar").length === 0) {
 				void this.activateView();
 			}
@@ -105,19 +118,8 @@ export default class PersianCalendarPlugin extends Plugin {
 			}),
 		);
 
-		// inject DatePicker button for Jalali
-		const observer = new MutationObserver(() => {
-			this.injectDatePickerButton(activeDocument.body);
-		});
-
-		observer.observe(activeDocument.body, {
-			childList: true,
-			subtree: true,
-		});
-
-		this.register(() => {
-			observer.disconnect();
-		});
+		// inject DatePicker button for Jalali properties
+		this.cleanupDatePickerInjector = registerDatePickerPropertyInjector(this);
 
 		// Call parent onload
 		void super.onload();
@@ -154,6 +156,8 @@ export default class PersianCalendarPlugin extends Plugin {
 	}
 
 	private initializeServices() {
+		this.placeholder = new Placeholder(this);
+		this.liveExpression = new LiveExpression(this);
 		this.commandRegistry = new CommandRegistry(this);
 		this.eventManager = new EventManager(this);
 		this.vaultEventService = new VaultEventService(this);
@@ -181,47 +185,43 @@ export default class PersianCalendarPlugin extends Plugin {
 		}
 	}
 
-	private injectDatePickerButton(root: HTMLElement) {
-		const fields = root.querySelectorAll<HTMLDivElement>(
-			'.metadata-property-value[data-property-type="date"]',
+	public showPlaceholderDeprecationModal(): void {
+		if (
+			this.hasShownPlaceholderDeprecationModalThisSession ||
+			this.activePlaceholderDeprecationModal
+		) {
+			return;
+		}
+		this.hasShownPlaceholderDeprecationModalThisSession = true;
+
+		const modal = new PlaceholderDeprecationModal(
+			this.app,
+			this.setting.dateFormat,
+			() => {
+				this.openPlaceholderMigrationModal();
+			},
+			() => {
+				this.setting.dismissPlaceholderDeprecationNotice = true;
+				void this.saveSetting();
+			},
+			() => {
+				this.activePlaceholderDeprecationModal = null;
+			},
 		);
+		this.activePlaceholderDeprecationModal = modal;
+		modal.open();
+	}
 
-		fields.forEach((field) => {
-			const existingButton = field.querySelector(".persian-calendar__datepicker-button");
-			if (existingButton) return;
+	public openPlaceholderMigrationModal(): void {
+		if (this.activePlaceholderMigrationModal) {
+			return;
+		}
 
-			field.dataset.jalaliInjected = "1";
-
-			const input = field.querySelector<HTMLInputElement>('input[type="date"]');
-			if (!input) return;
-
-			field.addClass("persian-calendar__metadata-date");
-
-			const btn = field.createEl("button", {
-				cls: "persian-calendar__datepicker-button persian-calendar",
-				type: "button",
-			});
-
-			setIcon(btn, "calendar-heart");
-
-			const refresh = () => {
-				btn.title = t("modal.datePicker.tooltip");
-			};
-
-			refresh();
-			void onLocalChange(refresh);
-
-			btn.onclick = () => {
-				const val = input.value || null;
-
-				new DatePicker(this.app, this.setting, val, (out) => {
-					input.focus();
-					input.value = out;
-					input.dispatchEvent(new InputEvent("input", { bubbles: true }));
-					input.dispatchEvent(new Event("change", { bubbles: true }));
-				}).open();
-			};
+		const modal = new PlaceholderMigrationModal(this, () => {
+			this.activePlaceholderMigrationModal = null;
 		});
+		this.activePlaceholderMigrationModal = modal;
+		modal.open();
 	}
 
 	async loadSetting() {
@@ -230,7 +230,11 @@ export default class PersianCalendarPlugin extends Plugin {
 		this.setting = applySettingsMigrations(data);
 		setLocal(this.setting.language);
 
-		if (data?.legacyPathPatternsMigrated !== true || data?.bracketedPathPatternsMigrated !== true) {
+		if (
+			data === null ||
+			data.legacyPathPatternsMigrated !== true ||
+			data.bracketedPathPatternsMigrated !== true
+		) {
 			await this.saveSetting();
 		}
 	}
@@ -270,8 +274,14 @@ export default class PersianCalendarPlugin extends Plugin {
 	}
 
 	onunload() {
+		this.cleanupDatePickerInjector?.();
+		this.cleanupDatePickerInjector = undefined;
+		this.activePlaceholderDeprecationModal?.close();
+		this.activePlaceholderMigrationModal?.close();
+		this.commandRegistry?.destroy();
+		this.eventManager?.destroy();
 		this.periodicLinks?.stop();
-		this.liveExpression.destroy();
+		this.liveExpression?.destroy();
 		this.noteNavigation?.destroy();
 		this.app.workspace.getLeavesOfType("persian-calendar").forEach((leaf) => {
 			leaf.detach();
