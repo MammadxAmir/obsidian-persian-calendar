@@ -15,6 +15,7 @@ import {
 	dateToJWeekNumber,
 	gregorianToJalali,
 	jalaliToEndDayOfWeek,
+	jalaliToCalendarDate,
 	jalaliToEndWeek,
 	jalaliToJWeekNumberFromFirstWeekStart,
 	jalaliToStartDayOfWeek,
