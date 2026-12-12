@@ -1,6 +1,7 @@
 import type { TGregorian, TJalali, TWeekCalculationMode, TWeekCalculator } from "src/types";
 
 import {
+	calendarDaysBetween,
 	dateToGregorian,
 	dateToGWeekNumber,
 	gregorianToEndDayOfWeek,
@@ -28,7 +29,21 @@ function toJalaliAndGregorian({ gy, gm, gd }: TGregorian): TJalali & TGregorian 
 const jalaliFirstDayOfYearCalculator: TWeekCalculator = {
 	getWeekNumber(date, weekStart = "sat") {
 		const { jy } = dateToJalali(date);
-		return { jy, weekNumber: dateToJWeekNumber(date, weekStart) };
+		const nextYearStart = jalaliToStartDayOfWeek(
+			{ jYear: jy + 1, jWeekNumber: 1 },
+			weekStart,
+		);
+		const nextYearStartDate = jalaliToCalendarDate(
+			nextYearStart.jy,
+			nextYearStart.jm,
+			nextYearStart.jd,
+		);
+		const belongsToNextYear = calendarDaysBetween(nextYearStartDate, date) >= 0;
+
+		return {
+			jy: belongsToNextYear ? jy + 1 : jy,
+			weekNumber: dateToJWeekNumber(date, weekStart),
+		};
 	},
 	getStartOfWeek(jYear, jWeekNumber, weekStart = "sat") {
 		return jalaliToStartDayOfWeek({ jYear, jWeekNumber }, weekStart);
