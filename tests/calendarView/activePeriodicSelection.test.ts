@@ -27,9 +27,13 @@ type MockNode = {
 	classes: Set<string>;
 	textContent: string;
 	attrs: Record<string, string>;
+	cssProps: Record<string, string>;
 	children: MockNode[];
-	listeners: Record<string, Array<() => void>>;
+	parent?: MockNode;
+	listeners: Record<string, Array<(e?: unknown) => void>>;
 	replaceChildren: () => void;
+	remove: () => void;
+	getBoundingClientRect?: () => { left: number; top: number; width: number; height: number };
 	createDiv: (opts?: {
 		cls?: string | string[];
 		text?: string;
@@ -60,10 +64,16 @@ function createMockNode(tag = "div"): MockNode {
 		classes: new Set<string>(),
 		textContent: "",
 		attrs: {},
+		cssProps: {},
 		children: [],
 		listeners: {},
 		replaceChildren() {
 			node.children = [];
+		},
+		remove() {
+			if (!node.parent) return;
+			node.parent.children = node.parent.children.filter((child) => child !== node);
+			node.parent = undefined;
 		},
 		createDiv(opts) {
 			return node.createEl("div", opts);
@@ -83,6 +93,7 @@ function createMockNode(tag = "div"): MockNode {
 			if (opts?.attr) {
 				Object.assign(child.attrs, opts.attr);
 			}
+			child.parent = node;
 			node.children.push(child);
 			return child;
 		},
@@ -96,7 +107,9 @@ function createMockNode(tag = "div"): MockNode {
 		setAttribute(k, v) {
 			node.attrs[k] = v;
 		},
-		setCssProps() {},
+		setCssProps(props) {
+			Object.assign(node.cssProps, props);
+		},
 		addEventListener(event, cb) {
 			(node.listeners[event] ??= []).push(cb);
 		},
@@ -442,6 +455,226 @@ describe("CalendarView active periodic selection highlighting", () => {
 		const days = gridBody?.querySelectorAll(".persian-calendar__day") ?? [];
 		expect(weekNumbers.length).toBeGreaterThanOrEqual(5);
 		expect(days).toHaveLength(weekNumbers.length * 7);
+
+		await view.onClose();
+	});
+
+	it("preserves active daily note via workspace.getActiveFile when focus moves to another sidebar pane", async () => {
+		const { view, containerEl, openMarkdownFile } = createHarness();
+		const dailyFile = makeFile("Journal/1405/Daily/2026-11-24.md");
+
+		await view.onOpen();
+		openMarkdownFile(dailyFile);
+
+		expect(containerEl.querySelectorAll(".persian-calendar__day--active")).toHaveLength(1);
+		const activeDay = containerEl.querySelector(".persian-calendar__day--active");
+		expect(activeDay?.attrs.role).toBe("button");
+		expect(activeDay?.attrs.tabindex).toBe("0");
+		expect(activeDay?.attrs["aria-pressed"]).toBe("true");
+
+		// Simulate focusing a sidebar pane (MarkdownView is no longer active, getActiveFile keeps the open editor file)
+		const workspace = view["app"].workspace as unknown as {
+			getActiveViewOfType: () => null;
+			getActiveFile?: () => TFile | null;
+		};
+		workspace.getActiveViewOfType = () => null;
+		workspace.getActiveFile = () => dailyFile;
+		view["handleWorkspaceActivityChange"]();
+
+		expect(containerEl.querySelectorAll(".persian-calendar__day--active")).toHaveLength(1);
+
+		// Closing all tabs clears getActiveFile and removes the active highlight
+		workspace.getActiveFile = () => null;
+		view["handleWorkspaceActivityChange"]();
+		expect(containerEl.querySelectorAll(".persian-calendar__day--active")).toHaveLength(0);
+
+		await view.onClose();
+	});
+
+	it("ignores synthesized mouseenter after touch and dismisses tooltip on touchend/click", async () => {
+		const { view, containerEl } = createHarness({ showIROfficialEvents: true });
+		const openDailySpy = vi
+			.spyOn(view["notesService"], "openOrCreateDailyNote")
+			.mockResolvedValue();
+		await view.onOpen();
+		// Farvardin 1 (Nowruz) always has an official event
+		view["calendarState"].setJState(1405, 1);
+		view.render();
+
+		const bodyRenderer = view["calendarRenderer"]["bodyRenderer"];
+		const tooltip = bodyRenderer["tooltip"];
+		const showSpy = vi.spyOn(tooltip, "showTooltip").mockImplementation(() => {});
+		const hideSpy = vi.spyOn(tooltip, "hideTooltip").mockImplementation(() => {});
+
+		const firstDay = containerEl
+			.querySelectorAll(".persian-calendar__day")
+			.find(
+				(d) => !d.classes.has("persian-calendar__no-current-month") && d.attrs["data-day"] === "1",
+			);
+		expect(firstDay).toBeDefined();
+
+		const touchStartCb = firstDay!.listeners.touchstart?.[0] as ((e: unknown) => void) | undefined;
+		const touchEndCb = firstDay!.listeners.touchend?.[0] as (() => void) | undefined;
+		const mouseEnterCb = firstDay!.listeners.mouseenter?.[0] as ((e: unknown) => void) | undefined;
+		const clickCb = firstDay!.listeners.click?.[0] as (() => void) | undefined;
+
+		touchStartCb?.({ type: "touchstart", touches: [{ pageX: 10, pageY: 20 }] });
+		expect(showSpy).toHaveBeenCalledTimes(1);
+
+		touchEndCb?.();
+		expect(hideSpy).toHaveBeenCalled();
+
+		// Synthesized mouseenter right after touch must be ignored
+		mouseEnterCb?.({
+			type: "mouseenter",
+			pageX: 10,
+			pageY: 20,
+			sourceCapabilities: { firesTouchEvents: true },
+		});
+		expect(showSpy).toHaveBeenCalledTimes(1);
+
+		// Tapping/clicking also ensures tooltip is dismissed
+		const hideCallsBeforeClick = hideSpy.mock.calls.length;
+		clickCb?.();
+		expect(hideSpy.mock.calls.length).toBeGreaterThan(hideCallsBeforeClick);
+		expect(openDailySpy).toHaveBeenCalledOnce();
+
+		await view.onClose();
+	});
+
+	it("retains holiday class alongside active and has-note classes on active holiday cells", async () => {
+		const { view, containerEl, openMarkdownFile, addVaultFile } = createHarness({
+			showHolidays: true,
+		});
+		// 1405-01-01 (2026-03-21) is Nowruz (official Iranian holiday)
+		const holidayFile = addVaultFile("Journal/1405/Daily/2026-03-21.md");
+
+		await view.onOpen();
+		openMarkdownFile(holidayFile);
+
+		const activeDay = containerEl.querySelector(".persian-calendar__day--active");
+		expect(activeDay).not.toBeNull();
+		expect(activeDay?.attrs["data-day"]).toBe("1");
+		expect(activeDay?.attrs["aria-pressed"]).toBe("true");
+		expect(activeDay?.classes.has("persian-calendar__day--has-note")).toBe(true);
+		expect(activeDay?.classes.has("persian-calendar__day--holiday")).toBe(true);
+
+		await view.onClose();
+	});
+
+	it("spawns and cleans up click-origin radial ripples on day cells", async () => {
+		const { view, containerEl } = createHarness();
+		await view.onOpen();
+		view["calendarState"].setJState(1405, 9);
+		view.render();
+
+		const dayCell = containerEl
+			.querySelectorAll(".persian-calendar__day")
+			.find(
+				(d) => !d.classes.has("persian-calendar__no-current-month") && d.attrs["data-day"] === "5",
+			);
+		expect(dayCell).toBeDefined();
+		dayCell!.getBoundingClientRect = () => ({ left: 100, top: 200, width: 40, height: 40 });
+
+		const pointerDownCb = dayCell!.listeners.pointerdown?.[0] as ((e: unknown) => void) | undefined;
+		expect(pointerDownCb).toBeDefined();
+
+		// Secondary mouse button must not spawn a ripple
+		pointerDownCb?.({ pointerType: "mouse", button: 2, clientX: 110, clientY: 215 });
+		expect(dayCell!.querySelectorAll(".persian-calendar__ripple")).toHaveLength(0);
+
+		// Primary click sets origin coords and spawns a single ripple
+		pointerDownCb?.({ pointerType: "mouse", button: 0, clientX: 110, clientY: 215 });
+		expect(dayCell!.cssProps["--ripple-x"]).toBe("10px");
+		expect(dayCell!.cssProps["--ripple-y"]).toBe("15px");
+		expect(dayCell!.cssProps["--ripple-size"]).toBe("79px");
+
+		let ripples = dayCell!.querySelectorAll(".persian-calendar__ripple");
+		expect(ripples).toHaveLength(1);
+		expect(ripples[0].attrs["aria-hidden"]).toBe("true");
+
+		// Rapid second click replaces the prior ripple rather than stacking duplicates
+		pointerDownCb?.({ pointerType: "touch", button: 0, clientX: 120, clientY: 220 });
+		ripples = dayCell!.querySelectorAll(".persian-calendar__ripple");
+		expect(ripples).toHaveLength(1);
+		expect(dayCell!.cssProps["--ripple-x"]).toBe("20px");
+		expect(dayCell!.cssProps["--ripple-y"]).toBe("20px");
+
+		// Animation completion removes the ripple node cleanly
+		const animEndCb = ripples[0].listeners.animationend?.[0];
+		animEndCb?.();
+		expect(dayCell!.querySelectorAll(".persian-calendar__ripple")).toHaveLength(0);
+
+		// Respects prefers-reduced-motion
+		const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+		Object.defineProperty(window, "matchMedia", {
+			configurable: true,
+			value: vi.fn().mockReturnValue({ matches: true }),
+		});
+		try {
+			pointerDownCb?.({ pointerType: "mouse", button: 0, clientX: 110, clientY: 215 });
+			expect(dayCell!.querySelectorAll(".persian-calendar__ripple")).toHaveLength(0);
+		} finally {
+			if (originalMatchMedia) {
+				Object.defineProperty(window, "matchMedia", originalMatchMedia);
+			} else {
+				delete (window as unknown as { matchMedia?: unknown }).matchMedia;
+			}
+		}
+
+		await view.onClose();
+	});
+
+	it("spawns ripples on weekly and seasonal controls and preserves in-flight ripples across re-renders", async () => {
+		const { view, containerEl } = createHarness({ showSeasonalNotes: true });
+		await view.onOpen();
+		view["calendarState"].setJState(1405, 9);
+		view.render();
+
+		// Seasonal control ripple + re-render handoff
+		const seasonEl = containerEl.querySelectorAll(".persian-calendar__season")[2];
+		expect(seasonEl).toBeDefined();
+		seasonEl.getBoundingClientRect = () => ({ left: 50, top: 10, width: 120, height: 34 });
+
+		const seasonDownCb = seasonEl.listeners.pointerdown?.[0] as ((e: unknown) => void) | undefined;
+		expect(seasonDownCb).toBeDefined();
+		seasonDownCb?.({ pointerType: "mouse", button: 0, clientX: 110, clientY: 27 });
+
+		expect(seasonEl.cssProps["--ripple-x"]).toBe("60px");
+		expect(seasonEl.cssProps["--ripple-y"]).toBe("17px");
+		expect(seasonEl.cssProps["--ripple-size"]).toBe("125px");
+		expect(seasonEl.querySelectorAll(".persian-calendar__ripple")).toHaveLength(1);
+
+		// Triggering a calendar re-render mid-ripple preserves the active ripple on the replacement node
+		view.render();
+		const rerenderedSeasonEl = containerEl.querySelectorAll(".persian-calendar__season")[2];
+		expect(rerenderedSeasonEl).not.toBe(seasonEl);
+		expect(rerenderedSeasonEl.cssProps["--ripple-x"]).toBe("60px");
+		expect(rerenderedSeasonEl.querySelectorAll(".persian-calendar__ripple")).toHaveLength(1);
+
+		rerenderedSeasonEl
+			.querySelectorAll(".persian-calendar__ripple")[0]
+			.listeners.animationend?.[0]?.();
+		expect(rerenderedSeasonEl.querySelectorAll(".persian-calendar__ripple")).toHaveLength(0);
+
+		// Weekly number control ripple + re-render handoff
+		const weekEl = containerEl.querySelectorAll(".persian-calendar__week-number")[1];
+		expect(weekEl).toBeDefined();
+		weekEl.getBoundingClientRect = () => ({ left: 10, top: 80, width: 40, height: 50 });
+
+		const weekDownCb = weekEl.listeners.pointerdown?.[0] as ((e: unknown) => void) | undefined;
+		expect(weekDownCb).toBeDefined();
+		weekDownCb?.({ pointerType: "touch", button: 0, clientX: 30, clientY: 105 });
+
+		expect(weekEl.cssProps["--ripple-x"]).toBe("20px");
+		expect(weekEl.cssProps["--ripple-y"]).toBe("25px");
+		expect(weekEl.cssProps["--ripple-size"]).toBe("65px");
+		expect(weekEl.querySelectorAll(".persian-calendar__ripple")).toHaveLength(1);
+
+		view.render();
+		const rerenderedWeekEl = containerEl.querySelectorAll(".persian-calendar__week-number")[1];
+		expect(rerenderedWeekEl).not.toBe(weekEl);
+		expect(rerenderedWeekEl.querySelectorAll(".persian-calendar__ripple")).toHaveLength(1);
 
 		await view.onClose();
 	});

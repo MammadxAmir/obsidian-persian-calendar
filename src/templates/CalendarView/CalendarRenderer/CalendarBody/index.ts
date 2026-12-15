@@ -18,11 +18,14 @@ import { toFaNumber } from "src/utils/formatters";
 import type CalendarNavigation from "../CalendarNavigation";
 import { openNoteContextMenu } from "../noteContextMenu";
 import GridService from "./GridService";
+import { RippleController } from "./ripple";
 import Tooltip from "./Tooltip";
 
 export default class CalendarBodyRender {
 	private readonly tooltip: Tooltip;
 	private readonly gridService: GridService;
+	private readonly rippleController = new RippleController();
+	private lastTouchTime = 0;
 
 	constructor(
 		private readonly calendarState: CalendarState,
@@ -36,7 +39,12 @@ export default class CalendarBodyRender {
 		this.gridService = new GridService(calendarState, setting, getCustomEvents);
 	}
 
+	public hideTooltip(): void {
+		this.tooltip.hideTooltip();
+	}
+
 	public destroy(): void {
+		this.rippleController.destroy();
 		this.tooltip.destroy();
 	}
 
@@ -120,6 +128,8 @@ export default class CalendarBodyRender {
 				seasonEl.addClass("persian-calendar__season--active");
 			}
 
+			this.rippleController.attach(seasonEl, `season:${jYearState}-${seasonNumber}`);
+
 			seasonEl.addEventListener("click", () => {
 				void this.notesService.openOrCreateSeasonalNote(jYearState, seasonNumber);
 			});
@@ -191,6 +201,8 @@ export default class CalendarBodyRender {
 				weekEl.addClass("persian-calendar__week-number--active");
 			}
 
+			this.rippleController.attach(weekEl, `week:${weekYear}-${weekNumber}`);
+
 			weekEl.addEventListener("click", () => {
 				void this.notesService.openOrCreateWeeklyNote(weekYear, weekNumber);
 			});
@@ -213,6 +225,7 @@ export default class CalendarBodyRender {
 	}
 
 	private renderDaysGrid(containerEl: HTMLElement, jalaliDate: { jy: number; jm: number }) {
+		this.tooltip.hideTooltip();
 		const { jy, jm } = jalaliDate;
 
 		const daysWithNotesArray = this.notesService.getDaysWithNotes(jy, jm);
@@ -232,7 +245,16 @@ export default class CalendarBodyRender {
 				}
 			};
 
-			dayEl.addEventListener("mouseenter", handler);
+			dayEl.addEventListener("mouseenter", (e) => {
+				// Ignore synthesized compatibility mouseenter events emitted after mobile touch taps
+				const firesTouchEvents =
+					(e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } })
+						.sourceCapabilities?.firesTouchEvents === true;
+				if (firesTouchEvents || Date.now() - this.lastTouchTime < 800) {
+					return;
+				}
+				handler(e);
+			});
 			dayEl.addEventListener("mouseleave", () => {
 				this.tooltip.hideTooltip();
 			});
@@ -240,14 +262,28 @@ export default class CalendarBodyRender {
 			dayEl.addEventListener(
 				"touchstart",
 				(e) => {
+					this.lastTouchTime = Date.now();
 					handler(e);
 				},
 				{ passive: true },
 			);
+			dayEl.addEventListener(
+				"touchmove",
+				() => {
+					this.lastTouchTime = Date.now();
+					this.tooltip.hideTooltip();
+				},
+				{ passive: true },
+			);
 			dayEl.addEventListener("touchend", () => {
+				this.lastTouchTime = Date.now();
 				this.tooltip.hideTooltip();
 			});
 			dayEl.addEventListener("touchcancel", () => {
+				this.lastTouchTime = Date.now();
+				this.tooltip.hideTooltip();
+			});
+			dayEl.addEventListener("focusout", () => {
 				this.tooltip.hideTooltip();
 			});
 		};
@@ -266,6 +302,8 @@ export default class CalendarBodyRender {
 			const dayEl = gridEl.createDiv({
 				cls: "persian-calendar__day",
 			});
+			dayEl.setAttribute("role", "button");
+			dayEl.setAttribute("tabindex", "0");
 
 			dayEl.createDiv({
 				cls: "persian-calendar__jalali-day",
@@ -301,15 +339,17 @@ export default class CalendarBodyRender {
 				dayEl.setAttribute("aria-current", "date");
 			}
 
-			if (
+			const isActive = Boolean(
 				activeDate &&
 				cell.isInCurrentMonth &&
 				cell.jy === activeDate.jy &&
 				cell.jm === activeDate.jm &&
-				cell.jd === activeDate.jd
-			) {
+				cell.jd === activeDate.jd,
+			);
+			if (isActive) {
 				dayEl.addClass("persian-calendar__day--active");
 			}
+			dayEl.setAttribute("aria-pressed", isActive ? "true" : "false");
 
 			if (cell.isHolidayInIran || cell.isWeekend) {
 				dayEl.addClass("persian-calendar__day--holiday");
@@ -325,7 +365,8 @@ export default class CalendarBodyRender {
 
 			dayEl.setAttribute("data-day", cell.jd.toString());
 
-			dayEl.addEventListener("click", () => {
+			const activateDay = () => {
+				this.tooltip.hideTooltip();
 				void this.notesService.openOrCreateDailyNote(cell.jy, cell.jm, cell.jd);
 
 				if (!cell.isInCurrentMonth && cell.jd > 15) {
@@ -336,6 +377,15 @@ export default class CalendarBodyRender {
 				if (!cell.isInCurrentMonth && cell.jd < 15) {
 					this.navigation.changeMonth("next");
 					return;
+				}
+			};
+
+			this.rippleController.attach(dayEl, `day:${cell.jy}-${cell.jm}-${cell.jd}`);
+			dayEl.addEventListener("click", activateDay);
+			dayEl.addEventListener("keydown", (e: KeyboardEvent) => {
+				if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					activateDay();
 				}
 			});
 

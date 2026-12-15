@@ -1,4 +1,4 @@
-import type { App, WorkspaceLeaf } from "obsidian";
+import type { App, TFile, WorkspaceLeaf } from "obsidian";
 import { MarkdownView, View } from "obsidian";
 import type PersianCalendarPlugin from "src/main";
 import { NoteService } from "src/services";
@@ -73,6 +73,7 @@ export default class CalendarView extends View {
 	}
 
 	private handleWorkspaceActivityChange() {
+		this.calendarRenderer.hideTooltip();
 		if (this.app.workspace.getActiveViewOfType(CalendarView) === this) {
 			return;
 		}
@@ -82,6 +83,7 @@ export default class CalendarView extends View {
 
 	async onClose() {
 		this.stopDailyCheckInterval();
+		this.calendarRenderer.hideTooltip();
 		this.calendarRenderer.destroy();
 	}
 
@@ -98,9 +100,23 @@ export default class CalendarView extends View {
 		this.render();
 	}
 
+	private getActiveWorkspaceFile(): TFile | null {
+		const activeMarkdownFile = this.app.workspace.getActiveViewOfType(MarkdownView)?.file ?? null;
+		if (activeMarkdownFile) {
+			return activeMarkdownFile;
+		}
+
+		// Preserve active daily-note highlight when focus moves to another sidebar pane
+		if (typeof this.app.workspace.getActiveFile === "function") {
+			return this.app.workspace.getActiveFile();
+		}
+
+		return null;
+	}
+
 	private syncActivePeriodicNote(shouldRender = true) {
-		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-		const info = view?.file ? this.notesService.getPeriodicNoteInfo(view.file) : null;
+		const activeFile = this.getActiveWorkspaceFile();
+		const info = activeFile ? this.notesService.getPeriodicNoteInfo(activeFile) : null;
 
 		const nextDate: TJalali | null =
 			info?.type === "daily" ? { jy: info.jy, jm: info.jm, jd: info.jd } : null;
