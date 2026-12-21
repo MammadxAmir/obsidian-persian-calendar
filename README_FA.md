@@ -1,6 +1,8 @@
-<p align="center" dir="ltr">
-  <strong><a href="README_FA.md">فارسی</a></strong> · <a href="README.md">English</a>
-</p>
+<div dir="ltr" align="center">
+
+[**English**](README.md) / [**فارسی**](README_FA.md)
+
+</div>
 
 <div dir="rtl" lang="fa">
 
@@ -18,7 +20,7 @@
 
 ## راهنمای نصب افزونه
 
-### <a name="راه-اولپیشنهادی"></a> نصب از فهرست افزونه‌ها
+### <a name="راه-اولپیشنهادی"></a> نصب از لیست افزونه‌ها
 
 در بخش <span dir="ltr">Settings → Community plugins → Browse</span> نام <span dir="ltr">Persian Calendar</span> را جست‌وجو کنید و به‌ترتیب روی **Install** و **Enable** بزنید.
 
@@ -94,7 +96,7 @@
 
 ### <a name="auto_links"></a> پیوند خودکار یادداشت‌های دوره‌ای
 
-در ویژگی <code dir="ltr">pc-auto-link</code> یادداشت مادر، نوع یادداشت‌های دلخواه را به‌صورت فهرست بنویسید. افزونه پیوند یادداشت‌های متناظرِ موجود در مخزن را در <code dir="ltr">pc-links</code> به‌روز نگه می‌دارد. برای نمونه، اگر تنها یادداشت‌های متناظر با ماه‌نوشت آذر ۱۴۰۵ همین دو روزنوشت باشند، ویژگی‌ها به این شکل درمی‌آیند.
+در ویژگی <code dir="ltr">pc-auto-link</code> یادداشت مادر، نوع یادداشت‌های دلخواه را به‌صورت لیست بنویسید. افزونه پیوند یادداشت‌های متناظرِ موجود در مخزن را در <code dir="ltr">pc-links</code> به‌روز نگه می‌دارد. برای نمونه، اگر تنها یادداشت‌های متناظر با ماه‌نوشت آذر ۱۴۰۵ همین دو روزنوشت باشند، ویژگی‌ها به این شکل درمی‌آیند.
 
 <div dir="ltr">
 
@@ -151,7 +153,7 @@ pc-links:
 </div>
 
 <details>
-<summary>فهرست عبارت‌های معنادار</summary>
+<summary>لیست عبارت‌های معنادار</summary>
 
 از <code dir="ltr">{{note:FORMAT}}</code> برای تاریخ یا دورهٔ یادداشت، از <code dir="ltr">{{now:FORMAT}}</code> برای تاریخ و زمان جاری و از <code dir="ltr">{{HH:mm:ss}}</code> برای ساعت جاری تهران استفاده کنید.
 
