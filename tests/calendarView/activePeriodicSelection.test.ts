@@ -3,6 +3,7 @@ import type * as Obsidian from "obsidian";
 import { MarkdownView, TFile } from "obsidian";
 import { setAdapter } from "persian-holidays";
 import { DEFAULT_SETTING } from "src/constants";
+import { profiles, profilePatch, kinds } from "src/services/profiles";
 import type PersianCalendarPlugin from "src/main";
 import CalendarView from "src/templates/CalendarView";
 import type { TSetting } from "src/types";
@@ -287,8 +288,8 @@ describe("CalendarView active periodic selection highlighting", () => {
 		view.render();
 
 		// In jalali-first-day-of-year, 1404-01-01 is Friday, so 1404-W01 starts in 1403-12-25
-		// (folder Journal/1403/Weekly) and is displayed in month 1404-01.
-		openMarkdownFile(makeFile("Journal/1403/Weekly/1404-W01.md"));
+		// (folder Journal/1404/Weekly) and is displayed in month 1404-01.
+		openMarkdownFile(makeFile("Journal/1404/Weekly/1404-W01.md"));
 
 		expect(view["calendarState"].getJState()).toEqual({ jYearState: 1404, jMonthState: 1 });
 		const activeWeeks = containerEl.querySelectorAll(".persian-calendar__week-number--active");
@@ -347,6 +348,19 @@ describe("CalendarView active periodic selection highlighting", () => {
 		await view.onClose();
 	});
 
+	it("drops a stale selection without moving the browsed month", async () => {
+		const { view, containerEl, openMarkdownFile } = createHarness();
+		await view.onOpen();
+		openMarkdownFile(makeFile("Journal/1405/Daily/2026-11-24.md"));
+		expect(containerEl.querySelectorAll(".persian-calendar__day--active")).toHaveLength(1);
+		const before = view["calendarState"].getJState();
+		view.setting.dailyNoteFormat = "jYYYY-jMM-jDD";
+		view.refreshCalendar(true);
+		expect(containerEl.querySelectorAll(".persian-calendar__day--active")).toHaveLength(0);
+		expect(view["calendarState"].getJState()).toEqual(before);
+		await view.onClose();
+	});
+
 	it("switches cleanly between daily, weekly, and seasonal active highlights", async () => {
 		const { view, containerEl, openMarkdownFile } = createHarness();
 		await view.onOpen();
@@ -388,7 +402,7 @@ describe("CalendarView active periodic selection highlighting", () => {
 		expect(openDailySpy).toHaveBeenCalledExactlyOnceWith(today.jy, today.jm, today.jd);
 
 		// Navigating to another month hides Today button and shows go-current
-		view["calendarNavigation"].changeMonth("prev");
+		containerEl.querySelector(".persian-calendar__nav-previous")!.children[1].click();
 		expect(containerEl.querySelectorAll(".persian-calendar__today-note")).toHaveLength(0);
 		const goCurrentBtns = containerEl.querySelectorAll(".persian-calendar__go-current");
 		expect(goCurrentBtns).toHaveLength(1);
@@ -407,7 +421,7 @@ describe("CalendarView active periodic selection highlighting", () => {
 		await view.onClose();
 	});
 
-	it("opens the daily notes timeline from beside Today", async () => {
+	it("opens the timeline from beside Today", async () => {
 		const { view, containerEl, openDailyNotesTimeline } = createHarness();
 		await view.onOpen();
 
@@ -415,7 +429,7 @@ describe("CalendarView active periodic selection highlighting", () => {
 		const timeline = containerEl.querySelector(".persian-calendar__open-timeline");
 		expect(timeline?.parent).toBe(today?.parent);
 		expect(timeline?.textContent).toBe("");
-		expect(timeline?.attrs["aria-label"]).toBe("Open daily notes timeline");
+		expect(timeline?.attrs["aria-label"]).toBe("Open Timeline");
 		timeline?.click();
 		expect(openDailyNotesTimeline).toHaveBeenCalledOnce();
 
@@ -696,4 +710,36 @@ describe("CalendarView active periodic selection highlighting", () => {
 
 		await view.onClose();
 	});
+});
+
+it("marks only the selected profile's notes", async () => {
+	const personal = profiles(DEFAULT_SETTING)[0];
+	const work = { id: "work", name: "Work", notes: { ...personal.notes } };
+	for (const k of kinds) work.notes[`${k}NotesPath`] = "Work/" + personal.notes[`${k}NotesPath`];
+	const { view, containerEl, addVaultFile, openMarkdownFile } = createHarness(
+		profilePatch([personal, work]),
+	);
+	const plugin = view["notesService"].plugin;
+	plugin.noteService = view["notesService"];
+	plugin.activeProfileId = "default";
+	addVaultFile("Work/Journal/1405/Daily/2026-11-24.md");
+	openMarkdownFile(addVaultFile("Work/Journal/1405/Daily/2026-10-01.md"));
+	await view.onOpen();
+	view["calendarState"].setJState(1405, 9);
+	view.render();
+	expect(containerEl.querySelectorAll(".persian-calendar__day--has-note")).toHaveLength(0);
+	const select = vi.fn((id: string) => {
+		plugin.activeProfileId = id;
+		view.refreshCalendar(true);
+	});
+	plugin.selectProfile = select;
+	const selector = containerEl.querySelector(".persian-calendar__profiles")!;
+	expect(selector.parent).toBe(containerEl.querySelector(".persian-calendar__header-top"));
+	Object.assign(selector, { value: "work" });
+	selector.listeners.change[0]();
+	expect(select).toHaveBeenCalledWith("work");
+	expect(view["calendarState"].getJState().jMonthState).toBe(9);
+	expect(containerEl.querySelectorAll(".persian-calendar__profiles")).toHaveLength(1);
+	expect(containerEl.querySelectorAll(".persian-calendar__day--has-note")).toHaveLength(1);
+	await view.onClose();
 });

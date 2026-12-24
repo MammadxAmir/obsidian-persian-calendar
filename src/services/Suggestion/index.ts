@@ -36,7 +36,11 @@ export default class Suggestion extends EditorSuggest<string> {
 		});
 	}
 
-	onTrigger(cursor: EditorPosition, editor: Editor): EditorSuggestContext | null {
+	onTrigger(
+		cursor: EditorPosition,
+		editor: Editor,
+		file?: TFile | null,
+	): EditorSuggestContext | null {
 		const line = editor.getLine(cursor.line).substring(0, cursor.ch);
 
 		for (const provider of this.providers) {
@@ -45,7 +49,7 @@ export default class Suggestion extends EditorSuggest<string> {
 			if (!match) continue;
 			const trigger = match[1] ?? match[0];
 
-			const activeFile = this.app.workspace.getActiveFile();
+			const activeFile = file ?? this.app.workspace.getActiveFile();
 
 			if (!(activeFile instanceof TFile)) {
 				return null;
@@ -87,17 +91,11 @@ export default class Suggestion extends EditorSuggest<string> {
 		const editor = ctx.editor;
 		const end = { ...ctx.end };
 
-		const after = editor.getRange(end, {
-			line: end.line,
-			ch: end.ch + 2,
-		});
-
-		if (after === "}}") {
-			end.ch += 2;
-		} else if (after.startsWith("}")) {
-			end.ch += 1;
-		}
-
+		const trigger = editor.getLine(ctx.start.line).slice(ctx.start.ch, ctx.start.ch + 2);
+		const limit = trigger === "{{" ? 2 : trigger === "{+" ? 1 : 0;
+		const suffix = editor.getLine(end.line).slice(end.ch, end.ch + limit);
+		if (suffix === "}}") end.ch += 2;
+		else if (suffix.startsWith("}")) end.ch++;
 		const result = this.activeProvider.onSelect(value, ctx);
 		editor.replaceRange(result, ctx.start, end);
 	}

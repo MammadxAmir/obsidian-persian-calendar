@@ -2,7 +2,7 @@ import type { CalendarDate } from "@internationalized/date";
 import { toCalendarDate } from "@internationalized/date";
 import { TFile } from "obsidian";
 import { Notice } from "src/components";
-import { getDirection, t } from "src/languages";
+import { t } from "src/languages";
 import type PersianCalendarPlugin from "src/main";
 import type { TBuildContext, TLocale, TSuggestProvider } from "src/types";
 import { nowTehran, todayTehran } from "src/utils/dateUtils";
@@ -39,13 +39,41 @@ export default class Placeholder {
 		}
 	}
 
-	public async insertPersianDate(file: TFile) {
-		const fileContent = await this.plugin.app.vault.read(file);
-		const updatedContent = this.processPlaceholders(file, fileContent);
-
-		if (updatedContent !== fileContent) {
-			await this.plugin.app.vault.modify(file, updatedContent);
-			Notice(t("notice.success.placeholder"), getDirection());
+	public async insertPersianDate(file: TFile, automatic = false) {
+		const { vault } = this.plugin.app;
+		const root = this.plugin.noteService;
+		const service = root.current;
+		const path = file.path;
+		const initial = service.profile ? root.owner(file) : null;
+		if (typeof initial === "string") return false;
+		const valid = () => {
+			if (
+				!service.valid ||
+				file.path !== path ||
+				vault.getFileByPath(path) !== file ||
+				(automatic && (root.isTemplate(path) || root.writing.has(path)))
+			)
+				return false;
+			if (!service.profile) return true;
+			const owner = root.owner(file);
+			return typeof owner !== "string" && owner?.service === initial?.service;
+		};
+		try {
+			const current = await vault.read(file);
+			if (!valid()) return false;
+			if (!current.includes("{{")) return true;
+			const changed = this.processPlaceholders(file, current);
+			if (current === changed) return true;
+			let applied = false;
+			await vault.process(file, (text) => {
+				applied = text === current && valid();
+				return applied ? changed : text;
+			});
+			if (applied && automatic && !service.profile) Notice(t("notice.success.placeholder"));
+			return applied;
+		} catch {
+			if (automatic && service.valid) Notice(t("notice.error.placeholder") + " " + path);
+			return false;
 		}
 	}
 
@@ -60,6 +88,8 @@ export default class Placeholder {
 	}
 
 	public processPlaceholders(file: TFile, content: string): string {
+		const owner = this.plugin.setting.profiles ? this.plugin.noteService.owner(file) : null;
+		if (typeof owner === "string") return content;
 		const now = nowTehran();
 		const context = this.buildContext(file, toCalendarDate(now));
 

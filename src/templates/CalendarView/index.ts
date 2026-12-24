@@ -7,7 +7,6 @@ import type { TJalali, TSetting } from "src/types";
 import { dateToJalali, getWeekStartCalculator, todayTehran } from "src/utils/dateUtils";
 
 import CalendarRenderer from "./CalendarRenderer";
-import CalendarNavigation from "./CalendarRenderer/CalendarNavigation";
 import type { TActiveSeason, TActiveWeek } from "./CalendarState";
 import CalendarState from "./CalendarState";
 
@@ -16,7 +15,6 @@ export default class CalendarView extends View {
 	lastCheckedDate: TJalali = dateToJalali(todayTehran());
 	plugin: PersianCalendarPlugin;
 	setting: TSetting;
-	private calendarNavigation: CalendarNavigation;
 	private calendarState: CalendarState;
 	private notesService: NoteService;
 	private calendarRenderer: CalendarRenderer;
@@ -27,18 +25,14 @@ export default class CalendarView extends View {
 		this.setting = plugin.setting;
 		this.plugin = plugin;
 		this.calendarState = new CalendarState();
-		this.notesService = new NoteService(this.app, this.plugin);
+		this.notesService = plugin.noteService ?? new NoteService(this.app, this.plugin);
 		this.calendarRenderer = new CalendarRenderer(
 			this.containerEl,
 			this.calendarState,
-			this.notesService,
+			() => this.notesService.current,
 			this.setting,
 			() => this.plugin.getAllCustomEvents(),
 			() => this.plugin.openDailyNotesTimeline(),
-		);
-		this.calendarNavigation = new CalendarNavigation(
-			this.calendarState,
-			this.calendarRenderer.render.bind(this.calendarRenderer),
 		);
 	}
 
@@ -104,11 +98,11 @@ export default class CalendarView extends View {
 	}
 
 	public async goToToday() {
-		await this.calendarNavigation.goToToday();
+		await this.calendarRenderer.goToToday();
 	}
 
-	public refreshCalendar() {
-		this.syncActivePeriodicNote(false);
+	public refreshCalendar(keepMonth = false) {
+		this.syncActivePeriodicNote(false, keepMonth);
 		this.render();
 	}
 
@@ -126,7 +120,7 @@ export default class CalendarView extends View {
 		return null;
 	}
 
-	private syncActivePeriodicNote(shouldRender = true) {
+	private syncActivePeriodicNote(shouldRender = true, keepMonth = false) {
 		const activeFile = this.getActiveWorkspaceFile();
 		const info = activeFile ? this.notesService.getPeriodicNoteInfo(activeFile) : null;
 
@@ -152,6 +146,7 @@ export default class CalendarView extends View {
 		this.calendarState.setActiveJDate(nextDate);
 		this.calendarState.setActiveWeek(nextWeek);
 		this.calendarState.setActiveSeason(nextSeason);
+		if (keepMonth) return;
 
 		if (info?.type === "daily") {
 			this.calendarState.setJState(info.jy, info.jm);
@@ -181,17 +176,28 @@ export default class CalendarView extends View {
 			return;
 		}
 
-		if (this.monthDisplaysWeek(anchor.jy, anchor.jm, weekYear, weekNumber)) {
+		const calculator = getWeekStartCalculator(this.setting.weekCalculation);
+		const start = calculator.getStartOfWeek(weekYear, weekNumber);
+		const end = calculator.getEndOfWeek(weekYear, weekNumber);
+		const startYear = this.setting.weekCalculation.startsWith("gregorian")
+			? start.gy
+			: start.jy;
+
+		if (
+			startYear === weekYear &&
+			this.monthDisplaysWeek(anchor.jy, anchor.jm, weekYear, weekNumber)
+		) {
 			this.calendarState.setJState(anchor.jy, anchor.jm);
 			return;
 		}
 
-		const end = getWeekStartCalculator(this.setting.weekCalculation).getEndOfWeek(
-			weekYear,
-			weekNumber,
-		);
 		if (this.monthDisplaysWeek(end.jy, end.jm, weekYear, weekNumber)) {
 			this.calendarState.setJState(end.jy, end.jm);
+			return;
+		}
+
+		if (this.monthDisplaysWeek(anchor.jy, anchor.jm, weekYear, weekNumber)) {
+			this.calendarState.setJState(anchor.jy, anchor.jm);
 			return;
 		}
 

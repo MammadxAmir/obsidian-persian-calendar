@@ -40,7 +40,7 @@ export function getGeneralSettings(): SettingDefinitionItem[] {
 				},
 				{
 					name: t("setting.general.showSeasons.name"),
-					desc: t("setting.general.showSeasons.desc"),
+					desc: t("setting.narrowSidebar"),
 					control: { type: "toggle", key: "showSeasonalNotes" },
 				},
 			],

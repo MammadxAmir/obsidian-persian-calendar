@@ -1,39 +1,90 @@
-import type { TFile, WorkspaceLeaf } from "obsidian";
-import { Component, debounce, ItemView, MarkdownRenderer, setIcon, setTooltip } from "obsidian";
+import type { CachedMetadata, TFile, ViewStateResult, WorkspaceLeaf } from "obsidian";
+import {
+	Component,
+	getAllTags,
+	ItemView,
+	MarkdownRenderer,
+	Notice,
+	setIcon,
+	setTooltip,
+} from "obsidian";
 import { getDirection, getLocal, t } from "src/languages";
 import type NoteService from "src/services/NoteService";
-import type { TJalali, TSetting } from "src/types";
-import { jalaliMonthName, todayTehran } from "src/utils/dateUtils";
+import type { TSetting } from "src/types";
 import { toFaNumber } from "src/utils/formatters";
-
-import { extractCalloutMarkdown } from "./callouts";
-import type { DateFilter } from "./dateRange";
-import { DATE_FILTERS, getPresetRange, inDateRange } from "./dateRange";
+import { kinds } from "src/services/profiles";
+import FilterModal from "./FilterModal";
+import type { FilterDraft } from "./FilterModal";
+import type { PreviewOutcome, TimelineNote } from "./filtering";
+import { matchesMetadata, projectMarkdown } from "./filtering";
 import type { TimelineFilter } from "./model";
-import { filterListMarkdown, matchesFilter, newestFirst, TIMELINE_FILTERS } from "./model";
+import {
+	compareTimelineNotes,
+	formatTimelineNoteHeader,
+	periodicNoteTarget,
+	periodStartDate,
+} from "./model";
+import { matchesTags, matchesWords, parseQuery } from "./search";
+import type { TimelineQuery } from "./search";
+import { normalizeTimelinePreferences, normalizeTimelineState, visibleCategories } from "./state";
 
 export const DAILY_NOTES_TIMELINE_VIEW = "persian-calendar-daily-notes-timeline";
 
 const PAGE_SIZE = 20;
+const READ_BATCH = 8;
+const PREVIEW_CACHE_SIZE = 128;
+const MAX_CACHED_PREVIEW_LENGTH = 16_384;
 
-type DailyNote = { file: TFile; date: TJalali };
-type Results = { component: Component; notes: DailyNote[]; nextIndex: number };
+type CachedPreview = {
+	path: string;
+	mtime: number;
+	size: number;
+	cache: CachedMetadata | null;
+	category: TimelineFilter;
+	outcome: PreviewOutcome;
+};
+
+type Results = {
+	component: Component;
+	notes: TimelineNote[];
+	category: TimelineFilter;
+	nextIndex: number;
+	matched: number;
+	failed: number;
+	pending: number;
+	busy: boolean;
+	total?: number;
+	firstPage?: Set<TFile>;
+};
 
 export default class DailyNotesTimeline extends ItemView {
-	private filter: TimelineFilter = "all";
+	private state = normalizeTimelineState(null);
+	private oldestFirst = false;
+	private opened = false;
 	private filterButtons = new Map<TimelineFilter, HTMLButtonElement>();
 	private filtersEl!: HTMLElement;
+	private filterButton!: HTMLButtonElement;
 	private entriesEl!: HTMLElement;
 	private moreButton!: HTMLButtonElement;
-	private statusEl!: HTMLElement;
-	private dateLabel!: HTMLElement;
-	private dateSelect!: HTMLSelectElement;
+	private announceEl!: HTMLElement;
+	private emptyEl!: HTMLElement;
+	private contentRegion!: HTMLElement;
 	private sortButton!: HTMLButtonElement;
-	private oldestFirst = false;
+	private chipsEl!: HTMLElement;
+	private searchButton!: HTMLButtonElement;
+	private searchFields!: Record<
+		"include" | "exclude",
+		{ label: HTMLElement; input: HTMLInputElement }
+	>;
+	private matchCountEl!: HTMLElement;
+	private searchTimer?: number;
 	private results?: Results;
-	private notes: DailyNote[] = [];
+	private notes: TimelineNote[] = [];
+	private sourceFailed = false;
+	private previewCache = new Map<TFile, CachedPreview>();
 	private visibleLimit = PAGE_SIZE;
-	private readonly scheduleRefresh = debounce(() => this.refresh(), 150, true);
+	private selected?: string;
+	private modal?: FilterModal;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -55,90 +106,266 @@ export default class DailyNotesTimeline extends ItemView {
 		return "list-tree";
 	}
 
+	getState(): Record<string, unknown> {
+		return { ...this.state };
+	}
+
+	async setState(value: unknown, result: ViewStateResult) {
+		this.state = normalizeTimelineState(value, visibleCategories(this.setting.timeline));
+		await super.setState(value, result);
+		if (this.opened) this.applyFilters();
+	}
+
 	async onOpen() {
+		this.opened = true;
 		this.contentEl.addClass("persian-calendar", "persian-calendar-timeline");
 		const content = this.contentEl.createDiv({ cls: "persian-calendar-timeline__content" });
-		this.filtersEl = content.createDiv({
+		const toolbar = content.createDiv({ cls: "persian-calendar-timeline__toolbar" });
+		this.filtersEl = toolbar.createDiv({
 			cls: "persian-calendar-timeline__filters",
 			attr: { role: "group" },
 		});
-		for (const filter of TIMELINE_FILTERS) {
-			const button = this.filtersEl.createEl("button", { type: "button" });
-			button.addEventListener("click", () => {
-				if (filter === this.filter) return;
-				this.filter = filter;
-				this.applyFilters();
-			});
-			this.filterButtons.set(filter, button);
-		}
-		this.renderOptions(content);
-		this.statusEl = content.createEl("p", { attr: { role: "status" } });
-		this.entriesEl = content.createDiv();
-		this.moreButton = content.createEl("button", { type: "button" });
-		this.moreButton.addEventListener("click", () => {
-			this.visibleLimit += PAGE_SIZE;
-			void this.appendEntries(PAGE_SIZE);
-		});
-		this.registerEvent(this.app.vault.on("create", this.scheduleRefresh));
-		this.registerEvent(this.app.vault.on("delete", this.scheduleRefresh));
-		this.registerEvent(this.app.vault.on("rename", this.scheduleRefresh));
-		this.registerEvent(
-			this.app.metadataCache.on("changed", (file) => {
-				if (this.noteService.getDailyNoteDate(file)) this.scheduleRefresh();
-			}),
-		);
-		this.refresh();
-	}
-
-	async onClose() {
-		this.scheduleRefresh.cancel();
-		this.releaseRenderedMarkdown();
-		this.filterButtons.clear();
-		this.contentEl.empty();
-	}
-
-	private renderOptions(content: HTMLElement) {
-		const options = content.createDiv({ cls: "persian-calendar-timeline__options" });
-		const dateControl = options.createEl("label");
-		this.dateLabel = dateControl.createSpan();
-		this.dateSelect = dateControl.createEl("select", { cls: "dropdown" });
-		for (const value of DATE_FILTERS) {
-			this.dateSelect.createEl("option", { value });
-		}
-		this.dateSelect.addEventListener("change", () => this.applyFilters());
-
-		this.sortButton = options.createEl("button", {
+		const actions = toolbar.createDiv({ cls: "persian-calendar-timeline__actions" });
+		this.sortButton = actions.createEl("button", {
 			cls: "persian-calendar-timeline__sort",
 			type: "button",
 		});
 		this.sortButton.addEventListener("click", () => {
-			this.oldestFirst = !this.oldestFirst;
-			this.applyFilters();
+			void this.toggleSortOrder();
 		});
+		this.filterButton = actions.createEl("button", {
+			cls: "persian-calendar-timeline__filter-button",
+			type: "button",
+		});
+		this.filterButton.addEventListener("click", () => this.openFilters());
+		this.searchButton = actions.createEl("button", {
+			cls: "persian-calendar-timeline__search-button",
+			type: "button",
+			attr: { "aria-expanded": "false" },
+		});
+		setIcon(this.searchButton, "search");
+		const searchControls = content.createDiv({ cls: "persian-calendar-timeline__search-controls" });
+		searchControls.hidden = true;
+		const onSearch = () => {
+			window.clearTimeout(this.searchTimer);
+			this.releaseRenderedMarkdown();
+			this.entriesEl.empty();
+			this.moreButton.hidden = true;
+			this.matchCountEl.empty();
+			this.visibleLimit = PAGE_SIZE;
+			this.searchTimer = window.setTimeout(() => this.applyFilters(false), 200);
+		};
+		const createField = () => {
+			const wrapper = searchControls.createEl("label");
+			const label = wrapper.createSpan();
+			const input = wrapper.createEl("input", { type: "search" });
+			input.addEventListener("input", onSearch);
+			return { label, input };
+		};
+		this.searchFields = { include: createField(), exclude: createField() };
+		this.searchButton.addEventListener("click", () => {
+			searchControls.hidden = !searchControls.hidden;
+			this.searchButton.setAttribute("aria-expanded", String(!searchControls.hidden));
+			if (searchControls.hidden) {
+				this.searchFields.include.input.value = "";
+				this.searchFields.exclude.input.value = "";
+				this.applyFilters(false);
+			} else this.searchFields.include.input.focus();
+		});
+		this.chipsEl = content.createDiv({ cls: "persian-calendar-timeline__chips" });
+		this.contentRegion = content.createDiv({ cls: "persian-calendar-timeline__results" });
+		this.matchCountEl = this.contentRegion.createDiv({
+			cls: "persian-calendar-timeline__match-count",
+		});
+		this.announceEl = this.contentRegion.createDiv({
+			cls: "persian-calendar-timeline__announcement",
+			attr: { role: "status", "aria-live": "polite" },
+		});
+		this.emptyEl = this.contentRegion.createDiv({ cls: "persian-calendar-timeline__empty" });
+		this.entriesEl = this.contentRegion.createDiv();
+		this.moreButton = this.contentRegion.createEl("button", { type: "button" });
+		this.moreButton.addEventListener("click", () => {
+			if (!this.results || this.results.busy) return;
+			this.visibleLimit += PAGE_SIZE;
+			void this.appendEntries(PAGE_SIZE);
+		});
+		this.refresh();
+	}
+
+	async onClose() {
+		this.opened = false;
+		window.clearTimeout(this.searchTimer);
+		this.modal?.close();
+		this.releaseRenderedMarkdown();
+		this.filterButtons.clear();
+		this.previewCache.clear();
+		this.contentEl.empty();
+	}
+
+	private openFilters() {
+		if (this.modal) return;
+		const expected = this.setting.timeline;
+		const profile = this.selected;
+		const modal = new FilterModal(
+			this.app,
+			{ noteKinds: this.state.noteKinds, preferences: expected },
+			async (draft: FilterDraft) => {
+				if (!this.opened || this.selected !== profile) return;
+				const preferences = normalizeTimelinePreferences(draft.preferences);
+				if (JSON.stringify(preferences) !== JSON.stringify(expected)) {
+					await this.noteService.plugin.saveTimelinePreferences(preferences, expected);
+				}
+				if (!this.opened || this.selected !== profile) return;
+				const state = normalizeTimelineState(
+					{ ...this.state, noteKinds: draft.noteKinds },
+					visibleCategories(this.setting.timeline),
+				);
+				const changed = JSON.stringify(state) !== JSON.stringify(this.state);
+				this.state = state;
+				if (changed) this.applyFilters();
+				else this.renderControls();
+			},
+		);
+		this.modal = modal;
+		modal.setCloseCallback(() => {
+			if (this.modal === modal) this.modal = undefined;
+			if (this.opened) this.filterButton.focus();
+		});
+		modal.open();
+	}
+
+	private async toggleSortOrder() {
+		try {
+			await this.noteService.plugin.toggleTimelineSortOrder();
+		} catch {
+			new Notice(t("timeline.sortSaveError"));
+		}
+	}
+
+	refreshPreferences() {
+		if (!this.opened) return;
+		const category = this.state.category;
+		const oldestFirst = this.oldestFirst;
+		this.oldestFirst = this.setting.timeline.oldestFirst;
+		this.state = normalizeTimelineState(this.state, visibleCategories(this.setting.timeline));
+		if (category !== this.state.category || oldestFirst !== this.oldestFirst) {
+			this.applyFilters(category !== this.state.category);
+		} else {
+			this.renderControls();
+		}
+	}
+
+	hasPendingResults() {
+		return !!this.results?.pending;
 	}
 
 	refresh() {
-		if (this.filterButtons.size === 0) return;
-
-		this.contentEl.dir = getDirection();
-		for (const [filter, button] of this.filterButtons) {
-			button.textContent = t(`timeline.filters.${filter}`);
+		if (!this.opened) return;
+		this.previewCache.clear();
+		const active = this.noteService.current.profile?.id ?? "default";
+		const previous = this.selected;
+		if (previous !== active) {
+			if (previous !== undefined) this.modal?.close();
+			this.visibleLimit = PAGE_SIZE;
+			this.contentEl.scrollTop = 0;
 		}
-		for (const option of Array.from(this.dateSelect.options)) {
-			option.setText(t(`timeline.dates.${option.value}`));
+		this.selected = active;
+		this.oldestFirst = this.setting.timeline.oldestFirst;
+		this.state = normalizeTimelineState(this.state, visibleCategories(this.setting.timeline));
+		this.renderControls();
+		this.sourceFailed = false;
+		try {
+			this.notes = this.noteService.plugin.periodicLinks
+				.periodicNotes()
+				.map(({ file, info }) => ({ file, info, date: periodStartDate(info) }));
+		} catch {
+			this.notes = [];
+			this.sourceFailed = true;
 		}
-		this.moreButton.textContent = t("timeline.loadMore");
-		this.notes = this.app.vault.getMarkdownFiles().flatMap((file) => {
-			const date = this.noteService.getDailyNoteDate(file);
-			return date ? [{ file, date }] : [];
-		});
-
 		this.renderEntries();
 	}
 
-	private applyFilters() {
+	private renderControls() {
+		this.contentEl.dir = getDirection();
+		const categories = visibleCategories(this.setting.timeline);
+		if (categories.join() !== [...this.filterButtons.keys()].join()) {
+			const focused = this.filtersEl.contains(this.contentEl.ownerDocument.activeElement);
+			this.filtersEl.empty();
+			this.filterButtons.clear();
+			for (const category of categories) {
+				const button = this.filtersEl.createEl("button", { type: "button" });
+				button.addEventListener("click", () => {
+					if (category === this.state.category) return;
+					this.state = { ...this.state, category };
+					this.applyFilters();
+				});
+				this.filterButtons.set(category, button);
+			}
+			if (focused) this.filterButtons.get(this.state.category)?.focus();
+		}
+		for (const [category, button] of this.filterButtons) {
+			button.textContent = t("timeline.filters." + category);
+			button.setAttribute("aria-pressed", String(category === this.state.category));
+		}
+		const order = t(this.oldestFirst ? "timeline.order.oldest" : "timeline.order.newest");
+		setIcon(this.sortButton, this.oldestFirst ? "arrow-down" : "arrow-up");
+		setTooltip(this.sortButton, order);
+		this.sortButton.setAttribute("aria-label", t("timeline.sort"));
+		this.sortButton.setAttribute("aria-description", order);
+		this.sortButton.setAttribute("aria-pressed", String(this.oldestFirst));
+		const search = t("timeline.search");
+		this.searchButton.setAttribute("aria-label", search);
+		setTooltip(this.searchButton, search);
+		for (const [name, { label, input }] of Object.entries(this.searchFields)) {
+			label.setText(t("timeline." + name));
+			input.dir = getDirection();
+			input.setAttribute("placeholder", t("timeline.searchPlaceholder"));
+		}
+		this.moreButton.setText(t("timeline.loadMore"));
+		this.renderKindFilter();
+	}
+
+	private localized(value: string) {
+		return getLocal() === "fa" ? toFaNumber(value) : value;
+	}
+
+	private hasKindFilter() {
+		return this.state.noteKinds.length !== kinds.length;
+	}
+
+	private renderKindFilter() {
+		const active = this.hasKindFilter();
+		this.filterButton.empty();
+		setIcon(this.filterButton, "sliders-horizontal");
+		const label = t("timeline.filterTitle");
+		this.filterButton.setAttribute("aria-label", label);
+		setTooltip(this.filterButton, label);
+		const focused = this.chipsEl.contains(this.contentEl.ownerDocument.activeElement);
+		this.chipsEl.empty();
+		this.chipsEl.hidden = !active;
+		if (active) {
+			const text = this.state.noteKinds.map((kind) => t("timeline.kinds." + kind)).join(" · ");
+			const button = this.chipsEl.createEl("button", {
+				type: "button",
+				attr: { "aria-label": t("timeline.removeFilter") + " " + text },
+			});
+			button.createSpan({ text, attr: { dir: "auto" } });
+			setIcon(button.createSpan(), "x");
+			button.addEventListener("click", () => this.clearFilters());
+		}
+		if (focused) this.filterButton.focus();
+	}
+
+	private clearFilters() {
+		this.state = { ...this.state, noteKinds: [...kinds] };
+		this.applyFilters();
+	}
+
+	private applyFilters(saveLayout = true) {
 		this.visibleLimit = PAGE_SIZE;
 		this.contentEl.scrollTop = 0;
+		this.renderControls();
+		if (saveLayout) void this.app.workspace.requestSaveLayout();
 		this.renderEntries();
 	}
 
@@ -148,108 +375,286 @@ export default class DailyNotesTimeline extends ItemView {
 	}
 
 	private renderEntries() {
-		const dateFilter = this.dateSelect.value as DateFilter;
-		const filter = this.filter;
-		const order = t(this.oldestFirst ? "timeline.order.oldest" : "timeline.order.newest");
-		setIcon(this.sortButton, this.oldestFirst ? "arrow-down" : "arrow-up");
-		setTooltip(this.sortButton, order);
-		this.sortButton.setAttribute("aria-label", t("timeline.sort"));
-		this.sortButton.setAttribute("aria-description", order);
-		this.sortButton.setAttribute("aria-pressed", String(this.oldestFirst));
-		for (const [value, button] of this.filterButtons) {
-			button.setAttribute("aria-pressed", String(value === filter));
-		}
-
+		window.clearTimeout(this.searchTimer);
 		this.releaseRenderedMarkdown();
+		this.matchCountEl.empty();
 		this.entriesEl.empty();
-		this.statusEl.setText("");
+		this.emptyEl.empty();
+		this.emptyEl.hidden = true;
 		this.moreButton.hidden = true;
-
-		const range =
-			dateFilter === "all"
-				? null
-				: getPresetRange(dateFilter, todayTehran(), this.setting.weekCalculation);
-
-		const direction = this.oldestFirst ? -1 : 1;
-		const notes = this.notes
-			.filter(({ date }) => !range || inDateRange(date, range))
-			.sort((a, b) => direction * newestFirst(a.date, b.date));
-		if (notes.length === 0) {
-			this.statusEl.setText(t(this.notes.length === 0 ? "timeline.empty" : "timeline.emptyRange"));
+		this.announceEl.empty();
+		this.contentRegion.setAttribute("aria-busy", "false");
+		if (this.sourceFailed) {
+			this.showEmpty("error", () => this.refresh());
 			return;
 		}
-
+		const state = this.state;
+		if (!this.notes.length) {
+			this.showEmpty("emptySource");
+			return;
+		}
+		const include = parseQuery(this.searchFields.include.input.value);
+		const exclude = parseQuery(this.searchFields.exclude.input.value);
+		const notes = this.notes
+			.filter(({ file, info }) => {
+				if (!state.noteKinds.includes(info.type)) return false;
+				if (state.category !== "tasks" && state.category !== "lists") return true;
+				try {
+					const cache = this.app.metadataCache.getFileCache(file);
+					return !cache || matchesMetadata(cache, state.category);
+				} catch {
+					// Retain this candidate so the read phase reports an error rather than an empty result.
+					return true;
+				}
+			})
+			.sort((a, b) => compareTimelineNotes(a, b, this.oldestFirst));
 		this.results = {
 			component: this.addChild(new Component()),
-			notes:
-				filter === "tasks" || filter === "lists"
-					? notes.filter(({ file }) =>
-							this.app.metadataCache
-								.getFileCache(file)
-								?.listItems?.some((item) => matchesFilter(item, filter)),
-						)
-					: notes,
+			notes,
+			category: state.category,
 			nextIndex: 0,
+			matched: 0,
+			failed: 0,
+			pending: 0,
+			busy: false,
 		};
-		void this.appendEntries(this.visibleLimit);
+		if (include || exclude) void this.findMatches(this.results, include, exclude);
+		else void this.appendEntries(this.visibleLimit);
+	}
+
+	private async findMatches(
+		results: Results,
+		include: TimelineQuery | null,
+		exclude: TimelineQuery | null,
+	) {
+		this.contentRegion.setAttribute("aria-busy", "true");
+		this.showEmpty("loading");
+		const matches: TimelineNote[] = [];
+		results.firstPage = new Set();
+		for (let index = 0; index < results.notes.length; index += READ_BATCH) {
+			const batch = results.notes.slice(index, index + READ_BATCH);
+			const previews = await Promise.all(
+				batch.map((note) => this.searchPreview(note, results, include, exclude)),
+			);
+			if (this.results !== results) return;
+			for (const [offset, preview] of previews.entries()) {
+				if (preview.kind === "match") {
+					matches.push(batch[offset]);
+					if (matches.length <= PAGE_SIZE) results.firstPage.add(batch[offset].file);
+				} else if (preview.kind === "pending") results.pending++;
+				else if (preview.kind === "error") results.failed++;
+			}
+			if (index + READ_BATCH < results.notes.length) {
+				await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+				if (this.results !== results) return;
+			}
+		}
+		results.firstPage = undefined;
+		results.notes = matches;
+		results.total = matches.length;
+		await this.appendEntries(this.visibleLimit);
+	}
+
+	private async searchPreview(
+		note: TimelineNote,
+		results: Results,
+		include: TimelineQuery | null,
+		exclude: TimelineQuery | null,
+	): Promise<PreviewOutcome> {
+		try {
+			if (include?.tags.length || exclude?.tags.length) {
+				const cache = this.app.metadataCache.getFileCache(note.file);
+				if (!cache) return { kind: "pending" };
+				const tags = getAllTags(cache) ?? [];
+				if (
+					(include && !matchesTags(include, tags)) ||
+					(exclude && matchesTags(exclude, tags, "any"))
+				)
+					return { kind: "no-match" };
+			}
+			const preview = await this.readPreview(note, results);
+			if (preview.kind === "match") {
+				const text = `${note.file.basename}\n${preview.markdown}`;
+				if (
+					(include && !matchesWords(include, text)) ||
+					(exclude && matchesWords(exclude, text, "any"))
+				)
+					return { kind: "no-match" };
+			}
+			return preview;
+		} catch {
+			return { kind: "error" };
+		}
+	}
+
+	private formatMatchCount(total: number) {
+		return t(total === 1 ? "timeline.noteMatched" : "timeline.notesMatched").replace(
+			"{count}",
+			this.localized(String(total)),
+		);
+	}
+
+	private showEmpty(reason: "emptySource" | "noMatches" | "loading" | "error", retry?: () => void) {
+		this.emptyEl.empty();
+		this.emptyEl.hidden = false;
+		const body = this.emptyEl.createDiv({ cls: "persian-calendar-timeline__empty-body" });
+		const icon = body.createDiv({
+			cls: "persian-calendar-timeline__empty-icon",
+			attr: { "aria-hidden": "true" },
+		});
+		setIcon(
+			icon,
+			reason === "error"
+				? "circle-alert"
+				: reason === "loading"
+					? "loader-circle"
+					: reason === "emptySource"
+						? "notebook"
+						: "search-x",
+		);
+		const message = t("timeline." + reason);
+		body.createDiv({ text: message });
+		this.announceEl.setText(message);
+		if (retry)
+			body
+				.createEl("button", { type: "button", text: t("timeline.retry") })
+				.addEventListener("click", () => {
+					retry();
+					this.filterButton.focus();
+				});
+		if (reason === "noMatches" && this.hasKindFilter()) {
+			body
+				.createEl("button", { type: "button", text: t("timeline.clearFilters") })
+				.addEventListener("click", () => {
+					this.clearFilters();
+					this.filterButton.focus();
+				});
+		}
+	}
+
+	private async readPreview(note: TimelineNote, results: Results): Promise<PreviewOutcome> {
+		const { file } = note;
+		const { category } = results;
+		try {
+			const needsMetadata = category === "tasks" || category === "lists";
+			const cache = needsMetadata ? this.app.metadataCache.getFileCache(file) : null;
+			if (needsMetadata && !cache) return { kind: "pending" };
+			if (cache && !matchesMetadata(cache, category)) return { kind: "no-match" };
+			const { mtime, size } = file.stat;
+			const path = file.path;
+			const saved = this.previewCache.get(file);
+			if (
+				saved &&
+				saved.path === path &&
+				saved.mtime === mtime &&
+				saved.size === size &&
+				saved.cache === cache &&
+				saved.category === category
+			) {
+				this.previewCache.delete(file);
+				this.previewCache.set(file, saved);
+				return saved.outcome;
+			}
+			const source = await this.app.vault.cachedRead(file);
+			if (
+				this.results !== results ||
+				file.path !== path ||
+				file.stat.mtime !== mtime ||
+				file.stat.size !== size
+			) {
+				return { kind: "pending" };
+			}
+			const latest = needsMetadata ? this.app.metadataCache.getFileCache(file) : null;
+			const outcome = projectMarkdown(source, latest, category);
+			if (
+				outcome.kind === "no-match" ||
+				(outcome.kind === "match" && outcome.markdown.length <= MAX_CACHED_PREVIEW_LENGTH)
+			) {
+				this.previewCache.delete(file);
+				this.previewCache.set(file, { path, mtime, size, cache: latest, category, outcome });
+				if (this.previewCache.size > PREVIEW_CACHE_SIZE) {
+					for (const oldest of this.previewCache.keys()) {
+						if (results.firstPage?.has(oldest)) continue;
+						this.previewCache.delete(oldest);
+						break;
+					}
+				}
+			}
+			return outcome;
+		} catch {
+			return { kind: "error" };
+		}
 	}
 
 	private async appendEntries(limit: number) {
 		const results = this.results;
-		if (!results) return;
-
-		const { notes, component } = results;
-		const filter = this.filter;
-		let remaining = limit;
+		if (!results || results.busy) return;
+		results.busy = true;
 		this.moreButton.disabled = true;
-
-		if (filter === "callouts") {
-			this.statusEl.setText(t("timeline.loading"));
-			while (results.nextIndex < notes.length && remaining > 0) {
-				const batch = notes.slice(
-					results.nextIndex,
-					results.nextIndex + Math.min(PAGE_SIZE, remaining),
-				);
-				results.nextIndex += batch.length;
-				const previews = await Promise.all(batch.map(({ file }) => this.readCallouts(file)));
-				if (results !== this.results) return;
-				for (const [index, preview] of previews.entries()) {
-					if (!preview) continue;
-					void this.renderNote(batch[index], filter, component, preview);
+		this.contentRegion.setAttribute("aria-busy", "true");
+		if (!results.matched) this.showEmpty("loading");
+		else this.announceEl.setText(t("timeline.loading"));
+		let remaining = limit;
+		while (results.nextIndex < results.notes.length && remaining > 0) {
+			const batch = results.notes.slice(
+				results.nextIndex,
+				results.nextIndex + Math.min(READ_BATCH, remaining),
+			);
+			const previews = await Promise.all(batch.map((note) => this.readPreview(note, results)));
+			if (this.results !== results) return;
+			results.nextIndex += batch.length;
+			for (const [index, preview] of previews.entries()) {
+				if (preview.kind === "pending") results.pending++;
+				else if (preview.kind === "error") results.failed++;
+				else if (preview.kind === "match") {
+					this.emptyEl.hidden = true;
+					const rendered = await this.renderNote(batch[index], results.component, preview.markdown);
+					if (this.results !== results) return;
+					if (rendered) results.matched++;
+					else results.failed++;
 					remaining--;
 				}
 			}
-		} else {
-			for (const note of notes.slice(results.nextIndex, results.nextIndex + limit)) {
-				void this.renderNote(note, filter, component);
+			if (remaining > 0 && results.nextIndex < results.notes.length) {
+				await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+				if (this.results !== results) return;
 			}
-			results.nextIndex += limit;
 		}
-
-		this.moreButton.hidden = results.nextIndex >= notes.length;
+		if (this.results !== results) return;
+		results.busy = false;
+		this.contentRegion.setAttribute("aria-busy", "false");
 		this.moreButton.disabled = false;
-		this.statusEl.setText(
-			this.entriesEl.childElementCount === 0 ? t(`timeline.emptyFilters.${filter}`) : "",
-		);
-	}
-
-	private async readCallouts(file: TFile): Promise<string> {
-		try {
-			const source = await this.app.vault.cachedRead(file);
-			const start = this.app.metadataCache.getFileCache(file)?.frontmatterPosition?.end.offset ?? 0;
-			return extractCalloutMarkdown(source.slice(start));
-		} catch {
-			return "";
+		this.moreButton.hidden = results.nextIndex >= results.notes.length;
+		if (!results.matched && !this.entriesEl.childElementCount) {
+			this.showEmpty(
+				results.failed ? "error" : results.pending ? "loading" : "noMatches",
+				results.failed || results.pending ? () => this.renderEntries() : undefined,
+			);
+			return;
 		}
+		this.emptyEl.hidden = true;
+		const count =
+			results.total !== undefined
+				? this.formatMatchCount(results.total)
+				: t(results.matched === 1 ? "timeline.noteShown" : "timeline.notesShown").replace(
+						"{count}",
+						this.localized(String(results.matched)),
+					);
+		const summary =
+			results.failed || results.pending
+				? count + " " + t(results.failed ? "timeline.partialError" : "timeline.pending")
+				: count;
+		if (results.total !== undefined) this.matchCountEl.setText(summary);
+		this.announceEl.setText(summary);
 	}
 
-	private async renderNote(
-		{ file, date }: DailyNote,
-		filter: TimelineFilter,
-		component: Component,
-		callouts?: string,
-	) {
-		const entry = this.entriesEl.createEl("article", { cls: "persian-calendar-timeline__note" });
+	private async renderNote({ file, info }: TimelineNote, component: Component, markdown: string) {
+		const entry = this.entriesEl.createEl("article", {
+			cls:
+				info.type === "daily"
+					? "persian-calendar-timeline__note"
+					: ["persian-calendar-timeline__note", `persian-calendar-timeline__note--${info.type}`],
+		});
 		const title = entry.createEl("h2").createEl("button", {
 			cls: "persian-calendar-timeline__note-link",
 			type: "button",
@@ -259,13 +664,27 @@ export default class DailyNotesTimeline extends ItemView {
 			text: file.basename,
 			attr: { dir: "auto" },
 		});
-		const locale = getLocal();
-		const dateText = `${date.jd} ${jalaliMonthName(date.jm, locale)} ${date.jy}`;
-		title.createSpan({
-			cls: "persian-calendar-timeline__note-date",
-			text: locale === "fa" ? toFaNumber(dateText) : dateText,
-		});
+		const { weekday, date: dateText } = formatTimelineNoteHeader(info, getLocal());
+		if (weekday) {
+			title.createSpan({
+				cls: "persian-calendar-timeline__note-weekday",
+				text: weekday,
+			});
+		}
+		if (dateText) {
+			title.createSpan({
+				cls: "persian-calendar-timeline__note-date",
+				text: dateText,
+			});
+		}
+		const service = this.noteService.current;
 		title.addEventListener("click", () => {
+			if (
+				service.profile &&
+				(this.noteService.current !== service ||
+					service.getPeriodicNoteFile(periodicNoteTarget(info)) !== file)
+			)
+				return;
 			void this.app.workspace.getLeaf("tab").openFile(file, { active: true });
 		});
 		const body = entry.createDiv({
@@ -274,17 +693,10 @@ export default class DailyNotesTimeline extends ItemView {
 		});
 
 		try {
-			const source = callouts ?? (await this.app.vault.cachedRead(file));
-			if (this.results?.component !== component) return;
+			if (this.results?.component !== component) return false;
 
-			const cache = this.app.metadataCache.getFileCache(file);
-			let markdown = source;
-			if (filter === "all") {
-				markdown = source.slice(cache?.frontmatterPosition?.end.offset ?? 0);
-			} else if (filter === "tasks" || filter === "lists") {
-				markdown = filterListMarkdown(source, cache?.listItems ?? [], filter);
-			}
 			await MarkdownRenderer.render(this.app, markdown, body, file.path, component);
+			if (this.results?.component !== component) return false;
 			for (const checkbox of body.querySelectorAll<HTMLInputElement>(
 				"input.task-list-item-checkbox",
 			)) {
@@ -298,8 +710,10 @@ export default class DailyNotesTimeline extends ItemView {
 					void this.app.workspace.openLinkText(target, file.path, "tab");
 				});
 			}
+			return true;
 		} catch {
-			body.setText(t("timeline.readError"));
+			if (this.results?.component === component) body.setText(t("timeline.readError"));
+			return false;
 		}
 	}
 }

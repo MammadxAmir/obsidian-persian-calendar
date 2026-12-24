@@ -8,6 +8,7 @@ export default class EventManager {
 	private destroyed = false;
 	private layoutReadyTimer: number | null = null;
 	private readonly pendingCreateTimers = new Set<number>();
+	private timeline = debounce(() => this.plugin.refreshTimeline?.(), 150, true);
 	private debouncedRefresh = debounce(() => {
 		this.plugin.refreshCalendarViews();
 	}, 50);
@@ -16,7 +17,7 @@ export default class EventManager {
 	}, 50);
 	private debouncedVaultEventsRefresh = debounce(() => {
 		void this.plugin.vaultEventService.refresh().then(() => {
-			this.plugin.refreshCalendarViews();
+			if (!this.destroyed) this.plugin.refreshCalendarViews();
 		});
 	}, 150);
 
@@ -35,6 +36,7 @@ export default class EventManager {
 
 	public destroy(): void {
 		this.destroyed = true;
+		this.timeline.cancel?.();
 		if (this.layoutReadyTimer !== null) {
 			window.clearTimeout(this.layoutReadyTimer);
 			this.layoutReadyTimer = null;
@@ -56,10 +58,14 @@ export default class EventManager {
 		this.plugin.registerEvent(
 			this.plugin.app.metadataCache.on("changed", (file, _data, cache) => {
 				this.plugin.periodicLinks.metadataChanged(file, cache.frontmatter);
+				if (this.plugin.noteService?.getPeriodicNoteInfo(file)) this.timeline();
 			}),
 		);
 		this.plugin.registerEvent(
-			this.plugin.app.metadataCache.on("resolved", () => this.plugin.periodicLinks.cacheResolved()),
+			this.plugin.app.metadataCache.on("resolved", () => {
+				this.plugin.periodicLinks.cacheResolved();
+				this.plugin.refreshPendingTimelines?.();
+			}),
 		);
 	}
 
@@ -76,12 +82,21 @@ export default class EventManager {
 					} else {
 						this.debouncedNavigationRefresh();
 					}
-					if (!this.isLayoutReady || this.destroyed) return;
+					if (!this.isLayoutReady || this.destroyed || this.protected(file)) return;
 
+					const path = file.path;
+					const data = this.plugin.setting?.profiles;
+					const service = data ? this.plugin.noteService.current : undefined;
 					const timer = window.setTimeout(() => {
 						this.pendingCreateTimers.delete(timer);
-						if (!this.destroyed) {
-							void this.plugin.placeholder.insertPersianDate(file);
+						if (
+							!this.destroyed &&
+							file.path === path &&
+							data === this.plugin.setting?.profiles &&
+							(!service || service.valid) &&
+							!this.protected(file)
+						) {
+							void this.plugin.placeholder.insertPersianDate(file, true);
 						}
 					}, 300);
 					this.pendingCreateTimers.add(timer);
@@ -96,14 +111,12 @@ export default class EventManager {
 				if (file instanceof TFile && file.path.endsWith(".md")) {
 					const isNewFile = Date.now() - file.stat.ctime < 2000;
 
-					if (isNewFile) {
-						await this.plugin.placeholder.insertPersianDate(file);
+					if (isNewFile && !this.protected(file)) {
+						await this.plugin.placeholder.insertPersianDate(file, true);
 					}
 
-					if (this.plugin.vaultEventService.isRelevantFile(file.path)) {
+					if (!this.destroyed && this.plugin.vaultEventService.isRelevantFile(file.path))
 						this.debouncedVaultEventsRefresh();
-					}
-					this.debouncedRefresh();
 				}
 			}),
 		);
@@ -145,7 +158,12 @@ export default class EventManager {
 		);
 	}
 
+	private protected(file: TFile) {
+		const service = this.plugin.noteService;
+		return service?.writing.has(file.path) || service?.isTemplate(file.path);
+	}
 	private handleFileUpdate() {
+		this.timeline();
 		this.debouncedRefresh();
 		this.debouncedNavigationRefresh();
 	}

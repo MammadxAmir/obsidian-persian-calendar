@@ -1,7 +1,14 @@
-import type { App, TAbstractFile } from "obsidian";
+import { CalendarDate } from "@internationalized/date";
+import { deferred } from "../helpers/deferred";
+import CommandRegistry from "src/services/CommandRegistry";
+import { ProfileNotePicker } from "src/components/Profiles";
+import { Setting } from "obsidian";
+import { t } from "src/languages";
+import type { App, TAbstractFile, EditorSuggestContext } from "obsidian";
 import { TFile, TFolder } from "obsidian";
 import { setAdapter } from "persian-holidays";
 import { DEFAULT_SETTING } from "src/constants";
+import { profiles, profilePatch, kinds } from "src/services/profiles";
 import type PersianCalendarPlugin from "src/main";
 import NotePathBuilder from "src/services/NotePathBuilder";
 import NoteService from "src/services/NoteService";
@@ -152,7 +159,7 @@ describe.each(modes)("weekly note formatting: %s", (mode) => {
 });
 
 it.each([
-	["jalali-first-day-of-year", [1403, 12, 30], 1403, 1, "Journal/1402/Weekly/1403-W01.md"],
+	["jalali-first-day-of-year", [1403, 12, 30], 1404, 1, "Journal/1404/Weekly/1404-W01.md"],
 	["jalali-first-week-start", [1404, 1, 1], 1403, 52, "Journal/1403/Weekly/1403-W52.md"],
 	["jalali-first-week-start", [1404, 1, 2], 1404, 1, "Journal/1404/Weekly/1404-W01.md"],
 	["gregorian-first-day-of-year", [1403, 10, 11], 2024, 1, "Journal/1402/Weekly/2024-W01.md"],
@@ -201,6 +208,7 @@ it.each(
 	const node = {
 		querySelector: () => null,
 		setCssProps: () => {},
+		setAttribute: vi.fn(),
 		addClass: () => {},
 		addEventListener: () => {},
 		createDiv: (options: { cls: string; text?: string }) => {
@@ -210,12 +218,11 @@ it.each(
 	} as unknown as HTMLElement;
 	const renderer = new CalendarBodyRender(
 		state,
-		plugin.noteService,
 		plugin.setting,
 		() => {},
 		{} as CalendarNavigation,
 	);
-	renderer["renderWeekNumbers"](node, { jy: 1404, jm: 1 });
+	renderer["renderWeekNumbers"](node, { jy: 1404, jm: 1 }, plugin.noteService);
 	const expected = {
 		fa: [
 			["۱", "۲"],
@@ -232,4 +239,397 @@ it.each(
 	}[language];
 	expect(labels.slice(0, 2)).toEqual(expected[modes.indexOf(mode)]);
 	expect(labels.every((label) => !/^[0۰]/.test(label))).toBe(true);
+});
+function journals() {
+	const h = harness(modes[0]);
+	h.plugin.setting.dailyNoteFormat = "jYYYY-jMM-jDD";
+	Object.assign(h.vault, {
+		process: (file: TFile, update: (text: string) => string) =>
+			h.vault.modify(file, update(h.contents.get(file.path) ?? "")),
+	});
+	const personal = profiles(h.plugin.setting)[0];
+	const work = {
+		id: "work",
+		name: "Work",
+		notes: {
+			...personal.notes,
+			dailyTemplatePath: "Templates/work.md",
+		},
+	};
+	for (const k of kinds) work.notes[`${k}NotesPath`] = "Work/" + personal.notes[`${k}NotesPath`];
+	Object.assign(h.plugin.setting, profilePatch([personal, work]));
+	h.plugin.activeProfileId = "default";
+	h.addFile("Templates/work.md", "Work {{note:jYYYY-jMM-jDD}} {+today}");
+	return { ...h, service: h.plugin.noteService.all[1] };
+}
+const day = { mode: "daily", jy: 1405, jm: 9, jd: 1 } as const;
+it("opens every type in another profile and resolves its own template without switching", async () => {
+	const { plugin, service, contents, vault } = journals();
+	for (const target of [
+		day,
+		{ mode: "weekly", weekYear: 1405, weekNumber: 1 },
+		{ mode: "monthly", jy: 1405, jm: 9 },
+		{ mode: "seasonal", jy: 1405, seasonNumber: 3 },
+		{ mode: "yearly", jy: 1405 },
+	] as const) {
+		await service.open(target);
+		const file = service.getPeriodicNoteFile(target)!;
+		expect(file.path).toMatch(/^Work\//);
+		expect(plugin.noteService.owner(file)).toMatchObject({ service, info: { type: target.mode } });
+		expect(plugin.noteService.current.getPeriodicNoteFile(target)).toBeNull();
+		await service.open(target);
+	}
+	expect(vault.create).toHaveBeenCalledTimes(5);
+	expect(contents.get(service.pathFor(day))).toBe("Work 1405-09-01 {+today}");
+	expect(plugin.activeProfileId).toBe("default");
+});
+it("uses global filenames for all five note types and refreshes cached profile services", () => {
+	const { plugin, service } = journals();
+	const initial = plugin.noteService.all;
+	const targets = [
+		day,
+		{ mode: "weekly", weekYear: 1405, weekNumber: 1 },
+		{ mode: "monthly", jy: 1405, jm: 9 },
+		{ mode: "seasonal", jy: 1405, seasonNumber: 3 },
+		{ mode: "yearly", jy: 1405 },
+	] as const;
+	for (const target of targets) {
+		expect(initial[0].pathFor(target).split("/").pop()).toBe(
+			service.pathFor(target).split("/").pop(),
+		);
+	}
+	for (const patch of [
+		{ dailyNoteFormat: "YYYY-MM-DD" },
+		{ monthlyNoteNaming: "gregorian" },
+		{ yearlyNoteNaming: "gregorian" },
+		{ weekCalculation: "gregorian-first-week-start" },
+	] as const) {
+		const before = plugin.noteService.all;
+		Object.assign(plugin.setting, patch);
+		expect(before.every((item) => !item.valid)).toBe(true);
+		const after = plugin.noteService.all;
+		expect(after).not.toBe(before);
+		for (const item of after) expect(item.setting).toMatchObject(patch);
+	}
+	const [personal, work] = plugin.noteService.all;
+	expect(personal.pathFor(day).split("/").pop()).toBe("2026-11-22.md");
+	expect(work.pathFor(day)).toBe("Work/" + personal.pathFor(day));
+	expect(work.pathFor(targets[2])).toMatch(/2026-11\.md$/);
+	expect(work.pathFor(targets[3])).toMatch(/1405-S3\.md$/);
+	expect(work.pathFor(targets[4])).toMatch(/2026\.md$/);
+	expect(work.pathFor({ mode: "weekly", weekYear: 2026, weekNumber: 1 })).toMatch(/2026-W01\.md$/);
+});
+
+it("never templates another writer's file", async () => {
+	const { service, vault, contents, addFile } = journals();
+	vault.create.mockImplementationOnce(async (path) => {
+		addFile(path, "winner");
+		throw Error("exists");
+	});
+	await service.open(day);
+	expect(contents.get(service.pathFor(day))).toBe("winner");
+	expect(vault.modify).not.toHaveBeenCalled();
+});
+it("keeps the requested profile through switches and cancels a stale edit", async () => {
+	const { plugin, service, contents, vault } = journals();
+	plugin.activeProfileId = "work";
+	const opening = plugin.noteService.current.open(day);
+	plugin.activeProfileId = "default";
+	await opening;
+	expect(contents.get(service.pathFor(day))).toContain("Work");
+	const next = service.open({ ...day, jd: 2 });
+	Object.assign(plugin.setting, profilePatch([profiles(plugin.setting)[0]]));
+	await next;
+	expect(vault.create).toHaveBeenCalledTimes(1);
+});
+it("creates and reopens two independent daily notes for the same date", async () => {
+	const { plugin, contents, vault, openFile, addFile } = journals();
+	const list = profiles(plugin.setting);
+	list[0].notes.dailyTemplatePath = "Templates/personal.md";
+	addFile("Templates/personal.md", "Personal {{note:jYYYY-jMM-jDD}}");
+	Object.assign(plugin.setting, profilePatch(list));
+	const [personal, work] = plugin.noteService.all;
+
+	await Promise.all([personal.open(day), work.open(day)]);
+	const personalFile = personal.getPeriodicNoteFile(day);
+	const workFile = work.getPeriodicNoteFile(day);
+	expect(personalFile).not.toBeNull();
+	expect(workFile).not.toBeNull();
+	expect(personalFile?.path).not.toBe(workFile?.path);
+	expect(contents.get(personal.pathFor(day))).toBe("Personal 1405-09-01");
+	expect(contents.get(work.pathFor(day))).toBe("Work 1405-09-01 {+today}");
+	expect(personal.getDailyNoteDate(workFile!)).toBeNull();
+	expect(work.getDailyNoteDate(personalFile!)).toBeNull();
+	await personal.open(day);
+	await work.open(day);
+	expect(vault.create).toHaveBeenCalledTimes(2);
+	expect(openFile).toHaveBeenNthCalledWith(3, personalFile, { active: true });
+	expect(openFile).toHaveBeenNthCalledWith(4, workFile, { active: true });
+});
+
+it.each([false, true])(
+	"guards delayed template reads against profile edits (edit: %s)",
+	async (edit) => {
+		const { plugin, service, vault, contents, openFile } = journals();
+		const started = deferred<void>();
+		const release = deferred<string>();
+		vi.spyOn(plugin.placeholder, "getTemplateContent").mockImplementationOnce(async () => {
+			started.resolve();
+			return release.promise;
+		});
+		plugin.activeProfileId = "work";
+		const pending = service.open(day);
+		await started.promise;
+		plugin.activeProfileId = "default";
+		if (edit) {
+			const list = profiles(plugin.setting);
+			list[1] = { ...list[1], notes: { ...list[1].notes, dailyNotesPath: "New/Daily" } };
+			Object.assign(plugin.setting, profilePatch(list));
+		}
+		release.resolve("Work content");
+		await pending;
+
+		expect(vault.create).toHaveBeenCalledTimes(1);
+		expect(contents.get(service.pathFor(day))).toBe(edit ? "" : "Work content");
+		expect(openFile).toHaveBeenCalledTimes(edit ? 0 : 1);
+		expect(contents.has(plugin.noteService.current.pathFor(day))).toBe(false);
+	},
+);
+
+it("routes editor links through the source owner and preserves plain output", () => {
+	const { plugin, service, addFile } = journals();
+	const file = addFile(service.pathFor(day));
+	const provider = new SmartDateLinker(plugin).toProvider();
+	for (const query of ["امروز", "این هفته", "این ماه", "این فصل", "امسال"]) {
+		const link = provider.onSelect(query, { file, query } as EditorSuggestContext);
+		expect(link).toMatch(/^\[\[Work\//);
+		expect(
+			provider.onSelect(query, { file, query: "/" + query } as EditorSuggestContext),
+		).not.toContain("[[");
+	}
+});
+it("blocks ambiguous owners, template destinations, and file ancestors", () => {
+	const { plugin, service, addFile } = journals();
+	const file = addFile(service.pathFor(day));
+	const list = profiles(plugin.setting);
+	list[0].notes.yearlyTemplatePath = file.path;
+	Object.assign(plugin.setting, profilePatch(list));
+	expect(plugin.noteService.owner(file)).toBe("conflict");
+	expect(plugin.noteService.all[1].getDailyNoteFile(day.jy, day.jm, day.jd)).toBeNull();
+	expect(plugin.placeholder.processPlaceholders(file, "{{note:jYYYY}}")).toBe("{{note:jYYYY}}");
+	list[0].notes = { ...list[1].notes };
+	Object.assign(plugin.setting, profilePatch(list));
+	expect(plugin.noteService.owner(file)).toBe("conflict");
+	expect(plugin.noteService.current.available(day)).toBe(false);
+	list[0].notes.dailyNotesPath = "Elsewhere";
+	Object.assign(plugin.setting, profilePatch(list));
+	addFile("Work");
+	expect(plugin.noteService.all[1].available(day)).toBe(false);
+});
+it("does not overwrite an intervening edit during placeholder processing", async () => {
+	const { plugin, service, vault, addFile } = journals();
+	const file = addFile(service.pathFor(day), "{{note:jYYYY}}");
+	const process = vi.fn((_file: TFile, update: (text: string) => string) => update("user edit"));
+	Object.assign(vault, { process, getFileByPath: () => file });
+	expect(await plugin.placeholder.insertPersianDate(file)).toBe(false);
+	expect(process).toHaveReturnedWith("user edit");
+});
+it("reveals the legacy alias when the padded note is removed", async () => {
+	const { plugin, service, addFile, files } = journals();
+	const week = { mode: "weekly", weekYear: 1405, weekNumber: 1 } as const;
+	const padded = service.pathFor(week);
+	const legacy = addFile(padded.replace("W01.md", "W1.md"));
+	const preferred = addFile(padded);
+	expect(plugin.noteService.owner(legacy)).toBe("shadowed");
+	expect(service.hasWeeklyAlias(week)).toBe(true);
+	expect(service.getPeriodicNoteFile(week)).toBe(preferred);
+	files.delete(padded);
+	expect(service.getPeriodicNoteFile(week)).toBe(legacy);
+	expect(plugin.noteService.owner(legacy)).toMatchObject({ service });
+});
+it("keeps command IDs stable and routes callbacks using selection at invocation", async () => {
+	const { plugin, vault } = journals();
+	const commands = new Map<string, () => Promise<void>>();
+	Object.assign(plugin, {
+		addCommand: ({ id, callback }: { id: string; callback: () => Promise<void> }) =>
+			commands.set(id, callback),
+		removeCommand: (id: string) => commands.delete(id),
+	});
+	const registry = new CommandRegistry(plugin);
+	registry.init();
+	expect(commands.has("switch-calendar-profile")).toBe(false);
+	plugin.activeProfileId = "work";
+	for (const id of [
+		"open-todays-daily-note",
+		"open-tomorrow-daily-note",
+		"open-yesterday-daily-note",
+		"open-this-weeks-note",
+		"open-current-seasonal-note",
+		"open-current-months-note",
+		"open-current-years-note",
+	]) {
+		await commands.get(id)!();
+	}
+	expect(vault.create).toHaveBeenCalledTimes(7);
+	expect(vault.create.mock.calls.every(([path]) => path.startsWith("Work/"))).toBe(true);
+	plugin.activeProfileId = "default";
+	await commands.get("open-todays-daily-note")!();
+	expect(vault.create.mock.calls.at(-1)?.[0]).not.toMatch(/^Work\//);
+	registry.destroy();
+	expect(commands.size).toBe(0);
+});
+it("offers Create and Open independently without changing selection", async () => {
+	const { plugin, service, addFile, openFile } = journals();
+	const workFile = addFile(service.pathFor(day));
+	const labels: string[] = [];
+	const callbacks: Array<() => void> = [];
+	const button = {
+		setButtonText(text: string) {
+			labels.push(text);
+			return this;
+		},
+		setDisabled() {
+			return this;
+		},
+		onClick(cb: () => void) {
+			callbacks.push(cb);
+			return this;
+		},
+	};
+	const methods = {
+		setName() {
+			return this;
+		},
+		setDesc() {
+			return this;
+		},
+		addButton(fn: (b: typeof button) => void) {
+			fn(button);
+		},
+	};
+	const original = Object.getOwnPropertyDescriptors(Setting.prototype);
+	Object.assign(Setting.prototype, methods);
+	try {
+		const picker = new ProfileNotePicker(plugin, day);
+		Object.assign(picker, {
+			modalEl: {},
+			setTitle: vi.fn(),
+			contentEl: {
+				createEl: () => ({ focus: vi.fn(), addEventListener: vi.fn(), setAttribute: vi.fn() }),
+			},
+			close: vi.fn(),
+		});
+		picker.onOpen();
+		expect(labels).toEqual([t("profiles.create"), t("profiles.openNote")]);
+		callbacks[1]();
+		expect(openFile).toHaveBeenCalledWith(workFile, { active: true });
+		expect(plugin.activeProfileId).toBe("default");
+	} finally {
+		for (const key of Object.keys(methods)) Reflect.deleteProperty(Setting.prototype, key);
+		Object.defineProperties(Setting.prototype, original);
+	}
+});
+it("cancels creation when the plugin unloads during folder preparation", async () => {
+	const { plugin, service, vault } = journals();
+	const pending = service.open(day);
+	plugin.noteService.stop();
+	await pending;
+	expect(vault.create).not.toHaveBeenCalled();
+});
+
+it("resolves both dynamic and fixed profile roots independently of the active profile", () => {
+	const { plugin, addFile } = journals();
+	const [personal, work] = profiles(plugin.setting);
+	personal.notes.dailyNotesPath = "[jYYYY]/Personal/Daily";
+	Object.assign(plugin.setting, profilePatch([personal, work]));
+	const root = plugin.noteService;
+	const [personalService, workService] = root.all;
+	const personalFile = addFile(personalService.pathFor(day));
+	const workFile = addFile(workService.pathFor(day));
+
+	expect(root.owner(personalFile)).toMatchObject({
+		service: personalService,
+		info: { type: "daily" },
+	});
+	expect(root.owner(workFile)).toMatchObject({ service: workService, info: { type: "daily" } });
+	plugin.activeProfileId = "work";
+	expect(root.current).toBe(workService);
+	expect(workService.resolvePath(personalFile.path)).toEqual(root.resolvePath(personalFile.path));
+	expect(root.all).toBe(workService.all);
+	expect(root.getPeriodicNoteInfo(personalFile)).toBeNull();
+	expect(root.getPeriodicNoteInfo(workFile)).toMatchObject({ type: "daily" });
+});
+
+it("refreshes reserved profile templates and checks current vault event sources", () => {
+	const { plugin, addFile } = journals();
+	const root = plugin.noteService;
+	const [personal, work] = profiles(plugin.setting);
+	const file = addFile(root.all[1].pathFor(day));
+	expect(root.owner(file)).toMatchObject({ service: root.all[1] });
+
+	personal.notes.dailyTemplatePath = file.path;
+	Object.assign(plugin.setting, profilePatch([personal, work]));
+	expect(root.isTemplate(file.path)).toBe(true);
+	expect(root.owner(file)).toBe("conflict");
+
+	personal.notes.dailyTemplatePath = "Templates/personal.md";
+	Object.assign(plugin.setting, profilePatch([personal, work]));
+	expect(root.isTemplate(file.path)).toBe(false);
+	expect(root.owner(file)).toMatchObject({ service: root.all[1] });
+
+	plugin.setting.vaultEventSources = [
+		{ id: "event-source", path: file.path, calendar: "jalali", enabled: true },
+	];
+	expect(root.owner(file)).toBe("conflict");
+	plugin.setting.vaultEventSources = [];
+	expect(root.owner(file)).toMatchObject({ service: root.all[1] });
+});
+
+describe.each([0, 1, 2])("placeholder writes with %i saved profiles", (count) => {
+	it.each(["edit", "rename", "replace", "stop", "template", "stable", "read failure"])(
+		"%s during read",
+		async (scenario) => {
+			const { plugin, vault, files, addFile, contents } = journals();
+			if (!count) delete plugin.setting.profiles;
+			if (count === 1) Object.assign(plugin.setting, profilePatch([profiles(plugin.setting)[0]]));
+			const path = "Scratch.md";
+			const original = "{{note:jYYYY}}";
+			const file = addFile(path, original);
+			const read = deferred<string>();
+			vault.read = () => read.promise;
+			Object.assign(vault, { getFileByPath: (key: string) => files.get(key) });
+			vi.spyOn(plugin.placeholder, "processPlaceholders").mockReturnValue("expanded");
+			const pending = plugin.placeholder.insertPersianDate(file, true);
+			if (scenario === "edit") contents.set(path, "new input");
+			if (scenario === "rename") file.path = "Moved.md";
+			if (scenario === "replace") addFile(path, "replacement");
+			if (scenario === "stop") plugin.noteService.stop();
+			if (scenario === "template") {
+				plugin.setting.weeklyTemplatePath = path;
+				if (count) Object.assign(plugin.setting, profilePatch(profiles(plugin.setting)));
+			}
+			if (scenario === "read failure") read.reject(Error("read"));
+			else read.resolve(original);
+			expect(await pending).toBe(scenario === "stable");
+			expect(contents.get(path)).toBe(
+				scenario === "edit"
+					? "new input"
+					: scenario === "replace"
+						? "replacement"
+						: scenario === "stable"
+							? "expanded"
+							: original,
+			);
+		},
+	);
+});
+
+it("keeps Gregorian monthly smart link targets across first profile save", () => {
+	const { plugin } = harness(modes[0]);
+	plugin.setting.monthlyNoteNaming = "gregorian";
+	const linker = new SmartDateLinker(plugin);
+	const date = new CalendarDate(2026, 3, 21);
+	expect(linker.formatSmartDate("این ماه", date)).toBe("[[1405-01|این ماه]]");
+	Object.assign(plugin.setting, profilePatch(profiles(plugin.setting)));
+	expect(linker.formatSmartDate("این ماه", date)).toBe("[[Journal/1405/Monthly/2026-03|این ماه]]");
 });

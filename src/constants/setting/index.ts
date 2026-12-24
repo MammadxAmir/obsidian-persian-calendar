@@ -2,6 +2,11 @@ import type { TSetting } from "src/types";
 
 export const DEFAULT_SETTING: TSetting = {
 	versionUpdate: true,
+	timeline: {
+		visibleCategories: ["all", "tasks", "lists", "callouts", "media"],
+		categoryOrder: ["all", "tasks", "lists", "callouts", "media"],
+		oldestFirst: false,
+	},
 	dismissPlaceholderDeprecationNotice: false,
 	language: "en",
 	liveExpressionNumeralLanguage: "en",

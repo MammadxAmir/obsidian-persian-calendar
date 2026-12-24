@@ -1,4 +1,6 @@
 import { MarkdownView, setIcon } from "obsidian";
+import { bindMiddleClick } from "src/components/middleClick";
+import type NoteService from "src/services/NoteService";
 import type PersianCalendarPlugin from "src/main";
 import type { TNoteNavTarget, TOpenNoteMode } from "src/types";
 import { resolveCalendarDirection } from "src/utils/calendarLayout";
@@ -19,6 +21,7 @@ export default class NoteNavigation {
 	>();
 	private destroyed = false;
 
+	private unsubscribeDay?: () => void;
 	constructor(private readonly plugin: PersianCalendarPlugin) {}
 
 	public refreshAll(): void {
@@ -36,11 +39,11 @@ export default class NoteNavigation {
 	}
 
 	private updateView(view: MarkdownView): void {
-		const info =
+		const owner =
 			this.plugin.setting.showInNoteNavigation && view.file
-				? this.plugin.noteService.getPeriodicNoteInfo(view.file)
+				? this.plugin.noteService.owner(view.file)
 				: null;
-		if (!info) {
+		if (!owner || typeof owner === "string") {
 			this.removeView(view);
 			return;
 		}
@@ -61,18 +64,27 @@ export default class NoteNavigation {
 			});
 			mount.observer.observe(view.contentEl, { childList: true, subtree: true });
 			this.mounts.set(view, mount);
+			if (!this.unsubscribeDay) {
+				let lastDay = todayTehran().toString();
+				this.unsubscribeDay = this.plugin.liveExpression.subscribe("day", () => {
+					const day = todayTehran().toString();
+					if (day === lastDay) return;
+					lastDay = day;
+					this.refreshAll();
+				});
+			}
 		}
 
 		this.place(view, mount.rootEl);
 		const model = buildNoteNavigationModel(
-			info,
+			owner.info,
 			this.plugin.setting.weekCalculation,
 			todayTehran(),
 			this.plugin.setting.language,
 			this.plugin.setting.primaryCalendar,
 		);
 
-		this.render(mount.rootEl, model);
+		this.render(mount.rootEl, model, owner.service);
 	}
 
 	private place(view: MarkdownView, rootEl: HTMLElement): void {
@@ -91,6 +103,10 @@ export default class NoteNavigation {
 		mount?.observer?.disconnect();
 		mount?.rootEl.remove();
 		this.mounts.delete(view);
+		if (!this.mounts.size) {
+			this.unsubscribeDay?.();
+			this.unsubscribeDay = undefined;
+		}
 	}
 
 	public destroy(): void {
@@ -104,53 +120,18 @@ export default class NoteNavigation {
 		return event.metaKey || event.ctrlKey || event.button === 1 ? "tab" : "current";
 	}
 
-	private async navigateTo(target: TNoteNavTarget, openMode: TOpenNoteMode = "current") {
-		switch (target.mode) {
-			case "daily":
-				await this.plugin.noteService.openOrCreateDailyNote(
-					target.jy,
-					target.jm,
-					target.jd,
-					openMode,
-				);
-				break;
-			case "weekly":
-				await this.plugin.noteService.openOrCreateWeeklyNote(
-					target.weekYear,
-					target.weekNumber,
-					openMode,
-				);
-				break;
-			case "monthly":
-				await this.plugin.noteService.openOrCreateMonthlyNote(target.jy, target.jm, openMode);
-				break;
-			case "seasonal":
-				await this.plugin.noteService.openOrCreateSeasonalNote(
-					target.jy,
-					target.seasonNumber,
-					openMode,
-				);
-				break;
-			case "yearly":
-				await this.plugin.noteService.openOrCreateYearlyNote(target.jy, openMode);
-				break;
-		}
-	}
-
-	private bindNavigation(el: HTMLElement, target: TNoteNavTarget): void {
+	private bindNavigation(el: HTMLElement, target: TNoteNavTarget, service: NoteService): void {
 		el.addEventListener("click", (event) => {
 			event.preventDefault();
-			void this.navigateTo(target, this.getOpenModeFromEvent(event));
+			void service.open(target, this.getOpenModeFromEvent(event));
 		});
 
-		el.addEventListener("auxclick", (event) => {
-			if (event.button !== 1) return;
-			event.preventDefault();
-			void this.navigateTo(target, "tab");
+		bindMiddleClick(el, () => {
+			void service.open(target, "tab");
 		});
 	}
 
-	private render(rootEl: HTMLElement, model: TNoteNavModel): void {
+	private render(rootEl: HTMLElement, model: TNoteNavModel, service: NoteService): void {
 		rootEl.empty();
 		rootEl.lang = model.locale;
 		rootEl.dataset.locale = model.locale;
@@ -161,16 +142,19 @@ export default class NoteNavigation {
 
 		const shell = rootEl.createDiv({ cls: "persian-calendar-note-nav__shell" });
 
-		this.renderTopBar(shell, model);
-		this.renderStage(shell, model);
+		this.renderTopBar(shell, model, service);
+		this.renderStage(shell, model, service);
 	}
 
-	private renderTopBar(shell: HTMLElement, model: TNoteNavModel): void {
+	private renderTopBar(shell: HTMLElement, model: TNoteNavModel, service: NoteService): void {
 		const topBar = shell.createDiv({ cls: "persian-calendar-note-nav__top-bar" });
 
 		topBar.createSpan({
 			cls: "persian-calendar-note-nav__type-badge",
-			text: model.noteTypeLabel,
+			text:
+				service.profile && service.all.length > 1
+					? service.profile.name + " · " + model.noteTypeLabel
+					: model.noteTypeLabel,
 		});
 
 		topBar.createSpan({ cls: "persian-calendar-note-nav__year", text: model.year });
@@ -182,13 +166,13 @@ export default class NoteNavigation {
 		});
 
 		todayBtn.disabled = model.isCurrent;
-		if (!model.isCurrent) this.bindNavigation(todayBtn, model.todayTarget);
+		if (!model.isCurrent) this.bindNavigation(todayBtn, model.todayTarget, service);
 	}
 
-	private renderStage(shell: HTMLElement, model: TNoteNavModel): void {
+	private renderStage(shell: HTMLElement, model: TNoteNavModel, service: NoteService): void {
 		const stage = shell.createDiv({ cls: "persian-calendar-note-nav__stage" });
 
-		this.renderSideSlot(stage, model.prev, model.prevLabel, "prev");
+		this.renderSideSlot(stage, model.prev, model.prevLabel, "prev", service);
 		if (model.center) {
 			const center = stage.createDiv({
 				cls: `persian-calendar-note-nav__slot persian-calendar-note-nav__slot--center${model.isCurrent ? " is-current" : ""}`,
@@ -204,7 +188,7 @@ export default class NoteNavigation {
 				text: model.center.main,
 			});
 		}
-		this.renderSideSlot(stage, model.next, model.nextLabel, "next");
+		this.renderSideSlot(stage, model.next, model.nextLabel, "next", service);
 	}
 
 	private renderSideSlot(
@@ -212,9 +196,10 @@ export default class NoteNavigation {
 		slot: TNoteNavSideSlot,
 		directionLabel: string,
 		direction: "prev" | "next",
+		service: NoteService,
 	): void {
 		const { target } = slot;
-		const exists = this.plugin.noteService.getPeriodicNoteFile(target) !== null;
+		const exists = service.getPeriodicNoteFile(target) !== null;
 		const button = stage.createEl("button", {
 			cls: `persian-calendar-note-nav__slot persian-calendar-note-nav__slot--side persian-calendar-note-nav__slot--${direction}${exists ? "" : " is-missing"}`,
 			type: "button",
@@ -236,6 +221,6 @@ export default class NoteNavigation {
 		const backIcon = isRtl ? "chevron-right" : "chevron-left";
 		const forwardIcon = isRtl ? "chevron-left" : "chevron-right";
 		setIcon(icon, direction === "prev" ? backIcon : forwardIcon);
-		this.bindNavigation(button, target);
+		this.bindNavigation(button, target, service);
 	}
 }

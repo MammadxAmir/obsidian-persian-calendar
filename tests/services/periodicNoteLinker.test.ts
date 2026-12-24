@@ -1,11 +1,17 @@
 /// <reference types="node" />
+import { parseDate } from "@internationalized/date";
+import { getWeekStartCalculator, gregorianToJalali } from "src/utils/dateUtils";
+import * as notices from "src/components/Notice";
 import { EventEmitter } from "node:events";
 import { TFile, TFolder } from "obsidian";
 import { DEFAULT_SETTING } from "src/constants";
-import type PersianCalendarPlugin from "src/main";
+import { profiles, profilePatch, kinds } from "src/services/profiles";
+import PersianCalendarPlugin from "src/main";
+import CalendarView from "src/templates/CalendarView";
 import EventManager from "src/services/EventManager";
 import NoteService from "src/services/NoteService";
 import PeriodicNoteLinker from "src/services/PeriodicNoteLinker";
+import { compareTimelineNotes, periodStartDate } from "src/templates/DailyNotesTimeline/model";
 import { createSettingChangeHandler } from "src/templates/Setting/settingEffects";
 import type { TSetting, TWeekCalculationMode } from "src/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,6 +51,9 @@ function harness(settings: Partial<TSetting> = {}) {
 		index(file);
 	};
 	const processFrontMatter = vi.fn(write);
+	const refreshViews = vi.fn(),
+		refreshCalendarViews = vi.fn(),
+		onLayoutReady = vi.fn<(callback: () => void) => void>();
 	const plugin = {
 		setting: {
 			...DEFAULT_SETTING,
@@ -59,7 +68,7 @@ function harness(settings: Partial<TSetting> = {}) {
 			vault,
 			metadataCache,
 			fileManager: { processFrontMatter },
-			workspace: { onLayoutReady: vi.fn() },
+			workspace: { onLayoutReady },
 		},
 		vaultEventService: {
 			isRelevantFile: () => false,
@@ -67,8 +76,8 @@ function harness(settings: Partial<TSetting> = {}) {
 			refresh: async () => {},
 		},
 		registerEvent: vi.fn(),
-		refreshCalendarViews: vi.fn(),
-		refreshViews: vi.fn(),
+		refreshCalendarViews,
+		refreshViews,
 		saveSetting: vi.fn().mockResolvedValue(undefined),
 	} as unknown as PersianCalendarPlugin;
 	plugin.noteService = new NoteService(plugin.app, plugin);
@@ -103,6 +112,9 @@ function harness(settings: Partial<TSetting> = {}) {
 	};
 	const links = (file: TFile) => properties.get(file)?.["pc-links"];
 	return {
+		refreshViews,
+		refreshCalendarViews,
+		onLayoutReady,
 		add,
 		rename,
 		remove,
@@ -429,4 +441,319 @@ describe("automatic periodic note links", () => {
 		await flush();
 		expect(h.links(another)).toBeUndefined();
 	});
+});
+
+it("isolates namesakes, reuses the index and preserves detached managed parents", async () => {
+	const h = harness();
+	const personal = profiles(h.plugin.setting)[0];
+	const work = { id: "work", name: "Work", notes: { ...personal.notes } };
+	for (const k of kinds) work.notes[`${k}NotesPath`] = "Work/" + personal.notes[`${k}NotesPath`];
+	Object.assign(h.plugin.setting, profilePatch([personal, work]));
+	const scan = vi.spyOn(h.vault, "getMarkdownFiles");
+	const a = h.add("M/1405-09.md", auto("daily"));
+	const b = h.add("Work/M/1405-09.md", auto("daily"));
+	const child = h.add("Work/D/1405-09-01.md");
+	h.add("D/1405-09-01.md");
+	h.plugin.periodicLinks.filesChanged();
+	await flush();
+	expect(h.links(a)).toEqual(["[[D/1405-09-01]]"]);
+	expect(h.links(b)).toEqual(["[[Work/D/1405-09-01]]"]);
+	h.plugin.activeProfileId = "work";
+	expect(h.plugin.periodicLinks.dailyNotes().map((x) => x.file)).toEqual([child]);
+	h.plugin.activeProfileId = "default";
+	h.rename(child, "Work/D/1405-09-02.md");
+	await flush();
+	expect(h.links(b)).toEqual(["[[1405-09-02]]"]);
+	expect(scan).toHaveBeenCalledTimes(1);
+	h.rename(a, "Archive/1405-09.md");
+	await flush();
+	expect(h.links(a)).toEqual(["[[1405-09-01]]"]);
+	Object.assign(h.plugin.setting, profilePatch([personal]));
+	h.plugin.periodicLinks.filesChanged();
+	await flush();
+	expect(h.links(b)).toEqual(["[[1405-09-02]]"]);
+});
+it("aborts a delayed managed write when configuration detaches the parent", async () => {
+	const h = harness();
+	const [personal] = profiles(h.plugin.setting);
+	Object.assign(h.plugin.setting, profilePatch([personal]));
+	const parent = h.add("M/1405-09.md", { ...auto("daily"), "pc-links": ["[[keep]]"] });
+	h.add("D/1405-09-01.md");
+	h.processFrontMatter.mockImplementationOnce(async (file, update) => {
+		personal.notes.monthlyNotesPath = "Elsewhere";
+		Object.assign(h.plugin.setting, profilePatch([personal]));
+		h.plugin.periodicLinks.filesChanged();
+		await h.write(file, update);
+	});
+	h.plugin.periodicLinks.filesChanged();
+	await flush();
+	expect(h.processFrontMatter).toHaveBeenCalledTimes(1);
+	expect(h.committed).not.toHaveBeenCalled();
+	expect(h.links(parent)).toEqual(["[[keep]]"]);
+});
+it("protects a detached child link when its naming pattern changes", async () => {
+	const h = harness();
+	const [personal] = profiles(h.plugin.setting);
+	Object.assign(h.plugin.setting, profilePatch([personal]));
+	const parent = h.add("M/1405-09.md", auto("daily"));
+	const child = h.add("D/1405-09-01.md");
+	Object.assign(h.metadataCache, {
+		getFirstLinkpathDest: (path: string) => (path === child.basename ? child : null),
+	});
+	h.plugin.periodicLinks.filesChanged();
+	await flush();
+	expect(h.links(parent)).toEqual(["[[1405-09-01]]"]);
+	const change = createSettingChangeHandler(h.plugin, vi.fn());
+	await change("dailyNoteFormat", "[new-]jYYYY-jMM-jDD");
+	await flush();
+	expect(h.plugin.periodicLinks.dailyNotes()).toEqual([]);
+	expect(h.links(parent)).toEqual(["[[1405-09-01]]"]);
+});
+
+it("returns all five periodic note types for the active profile without duplicate weekly aliases", () => {
+	const refreshTimeline = vi.fn();
+	const h = harness({ seasonalNotesPath: "S" });
+	h.plugin.refreshTimeline = refreshTimeline;
+	const personal = profiles(h.plugin.setting)[0];
+	const work = { id: "work", name: "Work", notes: { ...personal.notes } };
+	for (const k of kinds) work.notes[`${k}NotesPath`] = "Work/" + personal.notes[`${k}NotesPath`];
+	Object.assign(h.plugin.setting, profilePatch([personal, work]));
+
+	const yearly = h.add("Y/1405.md");
+	const seasonal = h.add("S/1405-S1.md");
+	const monthly = h.add("M/1405-01.md");
+	const weeklyPadded = h.add("W/1405-W01.md");
+	h.add("W/1405-W1.md"); // legacy alias shadowed by padded week file
+	const weeklyLegacyOnly = h.add("W/1405-W2.md");
+	const daily = h.add("D/1405-01-01.md");
+	const workMonthly = h.add("Work/M/1405-01.md");
+	h.add("Notes/Random.md");
+	h.plugin.periodicLinks.filesChanged();
+
+	const activeNotes = h.plugin.periodicLinks.periodicNotes();
+	expect(
+		activeNotes.map((entry) => entry.file).sort((a, b) => a.path.localeCompare(b.path)),
+	).toEqual(
+		[daily, monthly, seasonal, weeklyPadded, weeklyLegacyOnly, yearly].sort((a, b) =>
+			a.path.localeCompare(b.path),
+		),
+	);
+
+	// Updating on rename, create, delete, and metadata change for non-daily periodic notes
+	h.rename(monthly, "M/1405-02.md");
+	expect(
+		h.plugin.periodicLinks.periodicNotes().find((entry) => entry.file === monthly)?.info,
+	).toEqual({ type: "monthly", jy: 1405, jm: 2 });
+	expect(refreshTimeline).toHaveBeenCalled();
+
+	refreshTimeline.mockClear();
+	h.index(seasonal);
+	expect(refreshTimeline).toHaveBeenCalled();
+
+	const addedYearly = h.add("Y/1406.md");
+	h.plugin.periodicLinks.filesChanged(addedYearly);
+	expect(h.plugin.periodicLinks.periodicNotes().some((entry) => entry.file === addedYearly)).toBe(
+		true,
+	);
+
+	h.remove(weeklyPadded);
+	expect(h.plugin.periodicLinks.periodicNotes().map((entry) => entry.file.path)).toContain(
+		"W/1405-W1.md",
+	);
+
+	h.plugin.activeProfileId = "work";
+	expect(h.plugin.periodicLinks.periodicNotes().map((entry) => entry.file)).toEqual([workMonthly]);
+});
+
+it("filters, orders, and updates mixed-calendar periodic notes across naming changes and profiles", async () => {
+	const h = harness({
+		seasonalNotesPath: "S",
+		yearlyNoteNaming: "gregorian",
+		monthlyNoteNaming: "jalali",
+		weekCalculation: "gregorian-first-day-of-year",
+		dailyNoteFormat: "jYYYY-jMM-jDD",
+	});
+	const personal = profiles(h.plugin.setting)[0];
+	const work = { id: "work", name: "Work", notes: { ...personal.notes } };
+	for (const k of kinds) work.notes[`${k}NotesPath`] = "Work/" + personal.notes[`${k}NotesPath`];
+	Object.assign(h.plugin.setting, profilePatch([personal, work]));
+
+	// Both conventions in the same folders for active profile
+	h.add("Y/2026.md");
+	h.add("Y/1405.md");
+	h.add("S/1405-S1.md");
+	h.add("M/1405-01.md");
+	h.add("M/2026-03.md");
+	h.add("M/1404-10.md");
+	h.add("M/2025-12.md");
+	h.add("W/2026-W01.md"); // starts 2025-12-27 -> 1404-10-06
+	h.add("W/1404-W40.md");
+	h.add("D/1404-10-05.md");
+	h.add("D/1404-10-06.md");
+	h.add("D/1405-01-01.md");
+
+	// Work profile notes (must stay isolated from active default profile)
+	h.add("Work/Y/2026.md");
+	h.add("Work/Y/1405.md");
+	h.add("Work/M/1405-01.md");
+	h.add("Work/M/2026-03.md");
+	h.plugin.periodicLinks.filesChanged();
+
+	const sortedPaths = (oldestFirst: boolean) =>
+		h.plugin.periodicLinks
+			.periodicNotes()
+			.map(({ file, info }) => ({ path: file.path, info, date: periodStartDate(info) }))
+			.sort((a, b) => compareTimelineNotes(a, b, oldestFirst))
+			.map((entry) => entry.path);
+
+	const ascending = sortedPaths(true);
+	expect(ascending).toEqual([
+		"M/1404-10.md",
+		"D/1404-10-05.md",
+		"W/2026-W01.md",
+		"D/1404-10-06.md",
+		"Y/2026.md",
+		"S/1405-S1.md",
+		"M/1405-01.md",
+		"D/1405-01-01.md",
+	]);
+	expect(sortedPaths(false)).toEqual([...ascending].reverse());
+
+	// Profile isolation
+	h.plugin.activeProfileId = "work";
+	expect(
+		h.plugin.periodicLinks
+			.periodicNotes()
+			.map((entry) => entry.file.path)
+			.sort(),
+	).toEqual(["Work/M/1405-01.md", "Work/Y/2026.md"]);
+	h.plugin.activeProfileId = "default";
+
+	// Switching naming conventions updates eligible notes without deleting or renaming files
+	const change = createSettingChangeHandler(h.plugin, vi.fn());
+	await change("yearlyNoteNaming", "jalali");
+	await change("monthlyNoteNaming", "gregorian");
+	await change("weekCalculation", "jalali-first-day-of-year");
+
+	const switched = h.plugin.periodicLinks
+		.periodicNotes()
+		.map((entry) => entry.file.path)
+		.sort();
+	expect(switched).toEqual([
+		"D/1404-10-05.md",
+		"D/1404-10-06.md",
+		"D/1405-01-01.md",
+		"M/2025-12.md",
+		"M/2026-03.md",
+		"S/1405-S1.md",
+		"W/1404-W40.md",
+		"Y/1405.md",
+	]);
+	expect(h.vault.getFileByPath("Y/2026.md")).not.toBeNull();
+	expect(h.vault.getFileByPath("M/1405-01.md")).not.toBeNull();
+	expect(h.vault.getFileByPath("W/2026-W01.md")).not.toBeNull();
+
+	// Work profile reflects the same updated naming conventions while staying isolated
+	h.plugin.activeProfileId = "work";
+	expect(
+		h.plugin.periodicLinks
+			.periodicNotes()
+			.map((entry) => entry.file.path)
+			.sort(),
+	).toEqual(["Work/M/2026-03.md", "Work/Y/1405.md"]);
+});
+
+it("explains a reserved path once, preserves references and resumes after removal", async () => {
+	const h = harness();
+	const personal = profiles(h.plugin.setting)[0];
+	const work = { id: "work", name: "Work", notes: { ...personal.notes } };
+	for (const kind of kinds)
+		work.notes[`${kind}NotesPath`] = "Work/" + personal.notes[`${kind}NotesPath`];
+	Object.assign(h.plugin.setting, profilePatch([personal, work]));
+	const notify = vi.spyOn(notices, "default");
+	const parent = h.add("M/1405-09.md", { ...auto("daily"), "pc-links": ["[[1405-09-01]]"] });
+	h.add("D/1405-09-01.md");
+	h.add("D/1405-09-03.md");
+	const path = "Work/D/1405-09-02.md";
+	h.add(path);
+	const change = createSettingChangeHandler(h.plugin, vi.fn());
+	await change("vaultEventSources", [{ id: "work", path, enabled: false, calendar: "jalali" }]);
+	await flush();
+	h.plugin.periodicLinks.filesChanged();
+	await flush();
+	expect(h.committed).not.toHaveBeenCalled();
+	expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(path));
+	expect(h.refreshViews).toHaveBeenCalledWith(true);
+	await change("vaultEventSources", []);
+	await flush();
+	expect(h.links(parent)).toEqual(["[[1405-09-01]]", "[[1405-09-03]]"]);
+});
+it.each([
+	["jalali-first-day-of-year", "2025-03-20", 1404, "2025-03-15", ["2025-03-15", "2025-03-20"]],
+	["gregorian-first-day-of-year", "2024-12-31", 2024, "2023-12-30", ["2023-12-30"]],
+] as const)(
+	"keeps %s week identity and chronological children",
+	async (weekCalculation, end, year, start, linked) => {
+		const h = harness({ weekCalculation, dailyNoteFormat: "YYYY-MM-DD" });
+		const { jy, weekNumber } = getWeekStartCalculator(weekCalculation).getWeekNumber(
+			parseDate(end),
+		);
+		const parent = h.add(`W/${year}-W01.md`, auto("daily"));
+		h.add(`D/${start}.md`);
+		h.add(`D/${end}.md`);
+		expect(h.plugin.noteService.getWeeklyNoteFile(jy, weekNumber)).toBe(parent);
+		h.plugin.periodicLinks.filesChanged();
+		await flush();
+		const timeline = h.plugin.periodicLinks
+			.periodicNotes()
+			.map(({ file, info }) => ({ path: file.path, info, date: periodStartDate(info) }))
+			.sort((a, b) => compareTimelineNotes(a, b, true));
+		const date = parseDate(start);
+		expect(timeline[0].path).toBe(parent.path);
+		expect(timeline[0].date).toEqual(gregorianToJalali(date.year, date.month, date.day));
+		expect(h.links(parent)).toEqual(linked.map((path) => `[[${path}]]`));
+	},
+);
+
+it("skips ordinary edits and auto-expansion of templates, refreshing after source commits", async () => {
+	const h = harness({ weeklyTemplatePath: "Templates/Week.md" });
+	const insertPersianDate = vi.fn();
+	Object.assign(h.plugin, { placeholder: { insertPersianDate } });
+	const ready = h.onLayoutReady.mock.calls[0][0];
+	ready();
+	await flush();
+	const template = h.add("Templates/Week.md");
+	template.stat.ctime = Date.now();
+	h.vault.emit("create", template);
+	h.vault.emit("modify", template);
+	await flush();
+	expect(insertPersianDate).not.toHaveBeenCalled();
+	const refresh = h.refreshCalendarViews;
+	const sidebar = vi.fn();
+	const view = Object.assign(Object.create(CalendarView.prototype) as CalendarView, {
+		refreshCalendar: sidebar,
+	});
+	const blocks = [{ requestRefresh: vi.fn() }, { requestRefresh: vi.fn() }];
+	Object.assign(h.plugin, { embeddedCalendars: new Set(blocks) });
+	Object.assign(h.plugin.app.workspace, { getLeavesOfType: () => [{ view }] });
+	refresh.mockImplementation(() =>
+		PersianCalendarPlugin.prototype.refreshCalendarViews.call(h.plugin),
+	);
+	const hosts = [sidebar, ...blocks.map((block) => block.requestRefresh)];
+	refresh.mockClear();
+	const file = h.add("ordinary.md");
+	file.stat.ctime = Date.now() - 4000;
+	h.vault.emit("modify", file);
+	await flush();
+	expect(refresh).not.toHaveBeenCalled();
+	h.plugin.vaultEventService.isRelevantFile = () => true;
+	h.vault.emit("modify", file);
+	await flush();
+	expect(refresh).toHaveBeenCalledOnce();
+	for (const render of hosts) expect(render).toHaveBeenCalledOnce();
+	h.plugin.vaultEventService.isRelevantFile = () => false;
+	const daily = h.add("D/1405-09-01.md");
+	h.vault.emit("create", daily);
+	await flush();
+	for (const render of hosts) expect(render).toHaveBeenCalledTimes(2);
 });
