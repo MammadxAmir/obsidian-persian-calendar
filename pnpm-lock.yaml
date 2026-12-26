@@ -191,6 +191,9 @@ importers:
       iran-estehlal:
         specifier: ^1.0.1
         version: 1.0.1
+      persian-date-engine:
+        specifier: ^1.0.1
+        version: 1.0.1
       persian-holidays:
         specifier: ^2.1.0
         version: 2.1.0
@@ -1980,6 +1983,10 @@ packages:
 
   path-parse@1.0.7:
     resolution: {integrity: sha512-LDJzPVEEEPR+y48z93A0Ed0yXb8pAByGWo/k5YYdYgpY2/2EsOsksJrq7lOHxryrVOn1ejG6oAp8ahvOIQD8sw==}
+
+  persian-date-engine@1.0.1:
+    resolution: {integrity: sha512-BFMvjxrpj10D5jPXQwxOjwb1JOQn0h8X3J+QUD/HRZVB0H+85AvUYinS+M7W8wUzlgnqS+3JMZoCxFMh9HQqUw==}
+    engines: {node: '>=22.18.0'}
 
   persian-holidays@2.1.0:
     resolution: {integrity: sha512-iX7Q/Zf0bs4pUPK22+k6C2/QLGcFdBdEGViTAagAYwEvleYPzCtpM4xIPXSC6uxtjyMuypIfjMSn5geCttplHQ==}
@@ -4175,6 +4182,8 @@ snapshots:
   path-key@3.1.1: {}
 
   path-parse@1.0.7: {}
+
+  persian-date-engine@1.0.1: {}
 
   persian-holidays@2.1.0: {}
 

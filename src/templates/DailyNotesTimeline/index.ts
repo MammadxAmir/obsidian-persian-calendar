@@ -29,11 +29,19 @@ import type { TimelineQuery } from "./search";
 import { normalizeTimelinePreferences, normalizeTimelineState, visibleCategories } from "./state";
 
 export const DAILY_NOTES_TIMELINE_VIEW = "persian-calendar-daily-notes-timeline";
+export const DEFAULT_PREVIEW_MAX_HEIGHT = 240;
 
 const PAGE_SIZE = 20;
 const READ_BATCH = 8;
 const PREVIEW_CACHE_SIZE = 128;
 const MAX_CACHED_PREVIEW_LENGTH = 16_384;
+const OVERFLOW_TOLERANCE_PX = 1;
+const PREVIEW_TRANSITION_DURATION_MS = 280;
+const PREVIEW_TRANSITION_CLEANUP_BUFFER_MS = 80;
+
+export type DailyNotesTimelineOptions = {
+	previewMaxHeight?: number;
+};
 
 type CachedPreview = {
 	path: string;
@@ -42,6 +50,38 @@ type CachedPreview = {
 	cache: CachedMetadata | null;
 	category: TimelineFilter;
 	outcome: PreviewOutcome;
+};
+
+type PreviewAnimation = {
+	token: number;
+	expanding: boolean;
+	timerId?: number;
+	onTransitionEnd: (event: TransitionEvent) => void;
+};
+
+type PreviewEntry = {
+	path: string;
+	component: Component;
+	entry: HTMLElement;
+	wrap: HTMLElement;
+	body: HTMLElement;
+	toggle: HTMLButtonElement;
+	toggleLabel: HTMLElement;
+	toggleIcon: HTMLElement;
+	overflowing: boolean;
+	animation?: PreviewAnimation;
+};
+
+type ScrollAnchor = {
+	target: HTMLElement;
+	offsetBefore: number;
+};
+
+type ActiveScrollAnchor = {
+	token: number;
+	anchor: ScrollAnchor;
+	expectedScrollTop: number;
+	rafId?: number;
 };
 
 type Results = {
@@ -55,6 +95,7 @@ type Results = {
 	busy: boolean;
 	total?: number;
 	firstPage?: Set<TFile>;
+	previews: PreviewEntry[];
 };
 
 export default class DailyNotesTimeline extends ItemView {
@@ -82,6 +123,13 @@ export default class DailyNotesTimeline extends ItemView {
 	private notes: TimelineNote[] = [];
 	private sourceFailed = false;
 	private previewCache = new Map<TFile, CachedPreview>();
+	private expandedPaths = new Set<string>();
+	private observedPreviews = new Map<HTMLElement, PreviewEntry>();
+	private resizeObserver?: ResizeObserver;
+	private previewIdCounter = 0;
+	private animationTokenCounter = 0;
+	private activeScrollAnchor?: ActiveScrollAnchor;
+	private measuredPreviewMaxHeight?: number;
 	private visibleLimit = PAGE_SIZE;
 	private selected?: string;
 	private modal?: FilterModal;
@@ -90,6 +138,7 @@ export default class DailyNotesTimeline extends ItemView {
 		leaf: WorkspaceLeaf,
 		private readonly noteService: NoteService,
 		private readonly setting: TSetting,
+		private readonly options?: DailyNotesTimelineOptions,
 	) {
 		super(leaf);
 	}
@@ -119,6 +168,34 @@ export default class DailyNotesTimeline extends ItemView {
 	async onOpen() {
 		this.opened = true;
 		this.contentEl.addClass("persian-calendar", "persian-calendar-timeline");
+		const maxHeight = this.configuredPreviewMaxHeight();
+		if (maxHeight !== undefined) {
+			this.contentEl.setCssProps?.({
+				"--persian-calendar-timeline-preview-max-height": `${maxHeight}px`,
+			});
+		}
+		if (typeof ResizeObserver === "function") {
+			this.resizeObserver = new ResizeObserver((entries) => {
+				if (!this.opened) return;
+				const updates: Array<{ item: PreviewEntry; overflowing: boolean }> = [];
+				for (const entry of entries) {
+					const item = this.observedPreviews.get(entry.target as HTMLElement);
+					if (!item || this.results?.component !== item.component) continue;
+					updates.push({
+						item,
+						overflowing: this.isOverflowing(item, this.expandedPaths.has(item.path)),
+					});
+				}
+				for (const { item, overflowing } of updates) {
+					this.applyOverflowState(item, overflowing);
+					if (overflowing && item.animation?.expanding) {
+						item.wrap.setCssProps?.({
+							"--persian-calendar-timeline-preview-animate-height": `${this.measurePreviewContentHeight(item)}px`,
+						});
+					}
+				}
+			});
+		}
 		const content = this.contentEl.createDiv({ cls: "persian-calendar-timeline__content" });
 		const toolbar = content.createDiv({ cls: "persian-calendar-timeline__toolbar" });
 		this.filtersEl = toolbar.createDiv({
@@ -197,6 +274,10 @@ export default class DailyNotesTimeline extends ItemView {
 		window.clearTimeout(this.searchTimer);
 		this.modal?.close();
 		this.releaseRenderedMarkdown();
+		this.resizeObserver?.disconnect();
+		this.resizeObserver = undefined;
+		this.expandedPaths.clear();
+		this.measuredPreviewMaxHeight = undefined;
 		this.filterButtons.clear();
 		this.previewCache.clear();
 		this.contentEl.empty();
@@ -267,21 +348,28 @@ export default class DailyNotesTimeline extends ItemView {
 		if (previous !== active) {
 			if (previous !== undefined) this.modal?.close();
 			this.visibleLimit = PAGE_SIZE;
+			this.expandedPaths.clear();
 			this.contentEl.scrollTop = 0;
 		}
 		this.selected = active;
 		this.oldestFirst = this.setting.timeline.oldestFirst;
 		this.state = normalizeTimelineState(this.state, visibleCategories(this.setting.timeline));
-		this.renderControls();
 		this.sourceFailed = false;
 		try {
 			this.notes = this.noteService.plugin.periodicLinks
 				.periodicNotes()
 				.map(({ file, info }) => ({ file, info, date: periodStartDate(info) }));
+			if (this.expandedPaths.size) {
+				const existing = new Set(this.notes.map(({ file }) => file.path));
+				for (const path of this.expandedPaths) {
+					if (!existing.has(path)) this.expandedPaths.delete(path);
+				}
+			}
 		} catch {
 			this.notes = [];
 			this.sourceFailed = true;
 		}
+		this.renderControls();
 		this.renderEntries();
 	}
 
@@ -323,6 +411,11 @@ export default class DailyNotesTimeline extends ItemView {
 		}
 		this.moreButton.setText(t("timeline.loadMore"));
 		this.renderKindFilter();
+		for (const item of this.results?.previews ?? []) {
+			if (item.overflowing) {
+				this.applyExpansionState(item, this.expandedPaths.has(item.path));
+			}
+		}
 	}
 
 	private localized(value: string) {
@@ -370,6 +463,9 @@ export default class DailyNotesTimeline extends ItemView {
 	}
 
 	private releaseRenderedMarkdown() {
+		this.cancelAllPreviewAnimations();
+		this.resizeObserver?.disconnect();
+		this.observedPreviews.clear();
 		if (this.results) this.removeChild(this.results.component);
 		this.results = undefined;
 	}
@@ -417,6 +513,7 @@ export default class DailyNotesTimeline extends ItemView {
 			failed: 0,
 			pending: 0,
 			busy: false,
+			previews: [],
 		};
 		if (include || exclude) void this.findMatches(this.results, include, exclude);
 		else void this.appendEntries(this.visibleLimit);
@@ -687,9 +784,27 @@ export default class DailyNotesTimeline extends ItemView {
 				return;
 			void this.app.workspace.getLeaf("tab").openFile(file, { active: true });
 		});
-		const body = entry.createDiv({
+		const previewId = `persian-calendar-timeline-preview-${++this.previewIdCounter}`;
+		const previewWrap = entry.createDiv({
+			cls: "persian-calendar-timeline__preview-wrap",
+			attr: { id: previewId },
+		});
+		const body = previewWrap.createDiv({
 			cls: ["markdown-rendered", "persian-calendar-timeline__preview"],
 			attr: { dir: "auto" },
+		});
+		const toggle = entry.createEl("button", {
+			cls: "persian-calendar-timeline__preview-toggle",
+			type: "button",
+			attr: { "aria-controls": previewId, "aria-expanded": "false" },
+		});
+		toggle.hidden = true;
+		const toggleLabel = toggle.createSpan({
+			cls: "persian-calendar-timeline__preview-toggle-label",
+		});
+		const toggleIcon = toggle.createSpan({
+			cls: "persian-calendar-timeline__preview-toggle-icon",
+			attr: { "aria-hidden": "true" },
 		});
 
 		try {
@@ -710,10 +825,352 @@ export default class DailyNotesTimeline extends ItemView {
 					void this.app.workspace.openLinkText(target, file.path, "tab");
 				});
 			}
+			const item: PreviewEntry = {
+				path: file.path,
+				component,
+				entry,
+				wrap: previewWrap,
+				body,
+				toggle,
+				toggleLabel,
+				toggleIcon,
+				overflowing: false,
+			};
+			toggle.addEventListener("click", () => this.toggleNotePreview(item));
+			this.results.previews.push(item);
+			this.observedPreviews.set(body, item);
+			this.resizeObserver?.observe(body);
+			this.updatePreviewOverflow(item, false);
 			return true;
 		} catch {
 			if (this.results?.component === component) body.setText(t("timeline.readError"));
 			return false;
+		}
+	}
+
+	private configuredPreviewMaxHeight(): number | undefined {
+		const value = this.options?.previewMaxHeight;
+		return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+	}
+
+	private resolvePreviewMaxHeight(wrap: HTMLElement, item?: PreviewEntry): number {
+		const configured = this.configuredPreviewMaxHeight();
+		if (configured !== undefined) return configured;
+		if (typeof getComputedStyle === "function") {
+			if (!item?.animation) {
+				const maxBlock = getComputedStyle(wrap).maxBlockSize;
+				if (maxBlock.endsWith("px")) {
+					const parsed = Number.parseFloat(maxBlock);
+					if (Number.isFinite(parsed) && parsed > 0) {
+						this.measuredPreviewMaxHeight = parsed;
+						return parsed;
+					}
+				}
+			}
+			const custom = getComputedStyle(this.contentEl)
+				.getPropertyValue("--persian-calendar-timeline-preview-max-height")
+				.trim();
+			if (custom.endsWith("px")) {
+				const parsed = Number.parseFloat(custom);
+				if (Number.isFinite(parsed) && parsed > 0) {
+					this.measuredPreviewMaxHeight = parsed;
+					return parsed;
+				}
+			}
+			if (custom.endsWith("rem")) {
+				const rootSize = Number.parseFloat(
+					getComputedStyle(this.contentEl.ownerDocument.documentElement).fontSize || "16",
+				);
+				const parsed = Number.parseFloat(custom) * (Number.isFinite(rootSize) ? rootSize : 16);
+				if (Number.isFinite(parsed) && parsed > 0) {
+					this.measuredPreviewMaxHeight = parsed;
+					return parsed;
+				}
+			}
+		}
+		return this.measuredPreviewMaxHeight ?? DEFAULT_PREVIEW_MAX_HEIGHT;
+	}
+
+	private measurePreviewContentHeight(item: PreviewEntry): number {
+		const bodyRectHeight =
+			typeof item.body.getBoundingClientRect === "function"
+				? item.body.getBoundingClientRect().height
+				: 0;
+		return Math.max(bodyRectHeight, item.body.scrollHeight || 0);
+	}
+
+	private isOverflowing(item: PreviewEntry, expanded: boolean): boolean {
+		const { wrap } = item;
+		if (typeof wrap.getClientRects === "function" && wrap.getClientRects().length === 0) {
+			return item.overflowing;
+		}
+		if (!expanded && !item.animation && wrap.clientHeight > 0) {
+			const overflowing = wrap.scrollHeight - wrap.clientHeight > OVERFLOW_TOLERANCE_PX;
+			if (overflowing) {
+				const rectHeight =
+					typeof wrap.getBoundingClientRect === "function"
+						? wrap.getBoundingClientRect().height
+						: 0;
+				this.measuredPreviewMaxHeight = rectHeight > 0 ? rectHeight : wrap.clientHeight;
+			}
+			return overflowing;
+		}
+		const maxHeight = this.resolvePreviewMaxHeight(wrap, item);
+		const contentHeight = Math.max(
+			this.measurePreviewContentHeight(item),
+			!item.animation ? wrap.scrollHeight || 0 : 0,
+		);
+		return contentHeight > maxHeight + OVERFLOW_TOLERANCE_PX;
+	}
+
+	private applyExpansionState(item: PreviewEntry, expanded: boolean) {
+		item.entry.toggleClass("persian-calendar-timeline__note--expanded", expanded);
+		item.toggle.setAttribute("aria-expanded", String(expanded));
+		item.toggleLabel.setText(t(expanded ? "timeline.showLess" : "timeline.showMore"));
+		setIcon(item.toggleIcon, expanded ? "chevron-up" : "chevron-down");
+	}
+
+	private applyOverflowState(item: PreviewEntry, overflowing: boolean) {
+		item.overflowing = overflowing;
+		item.entry.toggleClass("persian-calendar-timeline__note--truncated", overflowing);
+		item.toggle.hidden = !overflowing;
+		if (overflowing) {
+			this.applyExpansionState(item, this.expandedPaths.has(item.path));
+		} else {
+			this.cancelPreviewAnimation(item);
+			item.entry.removeClass("persian-calendar-timeline__note--expanded");
+			item.toggle.setAttribute("aria-expanded", "false");
+		}
+	}
+
+	private updatePreviewOverflow(
+		item: PreviewEntry,
+		measureAsExpanded = this.expandedPaths.has(item.path),
+	) {
+		this.applyOverflowState(item, this.isOverflowing(item, measureAsExpanded));
+	}
+
+	private hostWindow(): Window | undefined {
+		return (
+			this.contentEl.ownerDocument?.defaultView ??
+			(typeof window !== "undefined" ? window : undefined)
+		);
+	}
+
+	private prefersReducedMotion(): boolean {
+		return Boolean(this.hostWindow()?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+	}
+
+	private canAnimatePreview(item: PreviewEntry): boolean {
+		if (this.prefersReducedMotion()) return false;
+		if (typeof getComputedStyle !== "function") return false;
+		if (typeof item.wrap.getBoundingClientRect !== "function") return false;
+		if (typeof item.wrap.setCssProps !== "function") return false;
+		if (typeof item.wrap.getClientRects === "function" && item.wrap.getClientRects().length === 0) {
+			return false;
+		}
+		return true;
+	}
+
+	private toggleNotePreview(item: PreviewEntry) {
+		const nextExpanded = !this.expandedPaths.has(item.path);
+		const anchor = this.captureScrollAnchor(item, nextExpanded);
+		if (!this.canAnimatePreview(item)) {
+			this.cancelPreviewAnimation(item);
+			if (nextExpanded) this.expandedPaths.add(item.path);
+			else this.expandedPaths.delete(item.path);
+			this.applyExpansionState(item, nextExpanded);
+			this.updatePreviewOverflow(item);
+			this.restoreScrollAnchor(anchor);
+			return;
+		}
+		this.animatePreviewToggle(item, nextExpanded, anchor);
+	}
+
+	private animatePreviewToggle(
+		item: PreviewEntry,
+		nextExpanded: boolean,
+		anchor: ScrollAnchor | null,
+	) {
+		const startHeight = item.wrap.getBoundingClientRect().height;
+		this.clearPreviewAnimationTimers(item);
+		const endHeight = nextExpanded
+			? this.measurePreviewContentHeight(item) || item.wrap.scrollHeight || 0
+			: this.resolvePreviewMaxHeight(item.wrap, item);
+
+		if (nextExpanded) this.expandedPaths.add(item.path);
+		else this.expandedPaths.delete(item.path);
+
+		if (Math.abs(endHeight - startHeight) <= 0.5) {
+			this.resetPreviewAnimation(item);
+			this.applyExpansionState(item, nextExpanded);
+			this.updatePreviewOverflow(item);
+			this.restoreScrollAnchor(anchor);
+			return;
+		}
+
+		// Commit the current height and mask opacity before switching target classes so
+		// height and bottom-fade transitions start from their exact in-flight values.
+		item.wrap.setCssProps?.({
+			"--persian-calendar-timeline-preview-animate-height": `${startHeight}px`,
+		});
+		item.entry.addClass("persian-calendar-timeline__note--animating");
+		void item.wrap.getBoundingClientRect();
+		void getComputedStyle(item.wrap).maxBlockSize;
+
+		this.applyExpansionState(item, nextExpanded);
+		item.wrap.setCssProps?.({
+			"--persian-calendar-timeline-preview-animate-height": `${endHeight}px`,
+		});
+
+		const token = ++this.animationTokenCounter;
+		const finish = () => {
+			if (item.animation?.token !== token) return;
+			this.resetPreviewAnimation(item);
+			this.updatePreviewOverflow(item);
+			this.finishScrollAnchor(token);
+		};
+		const onTransitionEnd = (event: TransitionEvent) => {
+			if (
+				event.target !== item.wrap ||
+				(event.propertyName !== "max-block-size" && event.propertyName !== "max-height")
+			) {
+				return;
+			}
+			finish();
+		};
+		const win = this.hostWindow();
+		const timerId = win?.setTimeout?.(
+			finish,
+			PREVIEW_TRANSITION_DURATION_MS + PREVIEW_TRANSITION_CLEANUP_BUFFER_MS,
+		);
+		item.wrap.addEventListener("transitionend", onTransitionEnd as EventListener);
+		item.wrap.addEventListener("transitioncancel", onTransitionEnd as EventListener);
+		item.animation = {
+			token,
+			expanding: nextExpanded,
+			timerId,
+			onTransitionEnd,
+		};
+		this.startScrollAnchor(token, anchor);
+	}
+
+	private clearPreviewAnimationTimers(item: PreviewEntry) {
+		const animation = item.animation;
+		if (!animation) return;
+		if (animation.timerId !== undefined) {
+			this.hostWindow()?.clearTimeout?.(animation.timerId);
+		}
+		item.wrap.removeEventListener?.("transitionend", animation.onTransitionEnd as EventListener);
+		item.wrap.removeEventListener?.("transitioncancel", animation.onTransitionEnd as EventListener);
+	}
+
+	private resetPreviewAnimation(item: PreviewEntry) {
+		this.clearPreviewAnimationTimers(item);
+		item.animation = undefined;
+		item.entry.removeClass("persian-calendar-timeline__note--animating");
+		item.wrap.setCssProps?.({ "--persian-calendar-timeline-preview-animate-height": "" });
+	}
+
+	private cancelPreviewAnimation(item: PreviewEntry) {
+		const token = item.animation?.token;
+		if (token === undefined) return;
+		this.resetPreviewAnimation(item);
+		if (this.activeScrollAnchor?.token === token) {
+			this.stopScrollAnchor();
+		}
+	}
+
+	private cancelAllPreviewAnimations() {
+		this.stopScrollAnchor();
+		for (const item of this.results?.previews ?? []) {
+			this.cancelPreviewAnimation(item);
+		}
+	}
+
+	private startScrollAnchor(token: number, anchor: ScrollAnchor | null) {
+		this.stopScrollAnchor();
+		if (!anchor) return;
+		const win = this.hostWindow();
+		if (typeof win?.requestAnimationFrame !== "function") return;
+		const state: ActiveScrollAnchor = {
+			token,
+			anchor,
+			expectedScrollTop: this.contentEl.scrollTop,
+		};
+		this.activeScrollAnchor = state;
+		const tick = () => {
+			if (this.activeScrollAnchor !== state || !this.opened) {
+				this.stopScrollAnchor();
+				return;
+			}
+			if (!this.isScrollAnchorAligned(state)) {
+				this.stopScrollAnchor();
+				return;
+			}
+			this.restoreScrollAnchor(state.anchor);
+			state.expectedScrollTop = this.contentEl.scrollTop;
+			if (this.activeScrollAnchor === state) {
+				state.rafId = win.requestAnimationFrame(tick);
+			}
+		};
+		state.rafId = win.requestAnimationFrame(tick);
+	}
+
+	private isScrollAnchorAligned(state: ActiveScrollAnchor): boolean {
+		const currentScrollTop = this.contentEl.scrollTop;
+		const bottomClamped =
+			this.contentEl.scrollHeight > 0 &&
+			currentScrollTop < state.expectedScrollTop &&
+			currentScrollTop + this.contentEl.clientHeight >= this.contentEl.scrollHeight - 1;
+		return bottomClamped || Math.abs(currentScrollTop - state.expectedScrollTop) <= 1;
+	}
+
+	private finishScrollAnchor(token: number) {
+		const state = this.activeScrollAnchor;
+		if (!state || state.token !== token) return;
+		if (this.isScrollAnchorAligned(state)) {
+			this.restoreScrollAnchor(state.anchor);
+		}
+		this.stopScrollAnchor();
+	}
+
+	private stopScrollAnchor() {
+		const state = this.activeScrollAnchor;
+		if (!state) return;
+		if (state.rafId !== undefined) {
+			this.hostWindow()?.cancelAnimationFrame?.(state.rafId);
+		}
+		this.activeScrollAnchor = undefined;
+	}
+
+	private captureScrollAnchor(item: PreviewEntry, expanding: boolean): ScrollAnchor | null {
+		if (
+			typeof this.contentEl.getBoundingClientRect !== "function" ||
+			typeof item.entry.getBoundingClientRect !== "function" ||
+			typeof item.toggle.getBoundingClientRect !== "function"
+		) {
+			return null;
+		}
+		const containerRect = this.contentEl.getBoundingClientRect();
+		const entryRect = item.entry.getBoundingClientRect();
+		const toggleRect = item.toggle.getBoundingClientRect();
+		if (containerRect.height === 0 && entryRect.height === 0 && toggleRect.height === 0) {
+			return null;
+		}
+		if (expanding || entryRect.top >= containerRect.top) {
+			return { target: item.entry, offsetBefore: entryRect.top - containerRect.top };
+		}
+		return { target: item.toggle, offsetBefore: toggleRect.top - containerRect.top };
+	}
+
+	private restoreScrollAnchor(anchor: ScrollAnchor | null) {
+		if (!anchor) return;
+		const containerRect = this.contentEl.getBoundingClientRect();
+		const targetRect = anchor.target.getBoundingClientRect();
+		const delta = targetRect.top - containerRect.top - anchor.offsetBefore;
+		if (Math.abs(delta) > 0.5) {
+			this.contentEl.scrollTop = Math.max(0, this.contentEl.scrollTop + delta);
 		}
 	}
 }

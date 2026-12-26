@@ -26,10 +26,12 @@ On unload the plugin aborts its lifetime signal, removes injected controls, clos
 
 ## Timeline
 
-PeriodicNoteLinker indexes all journals. `periodicNotes()` projects the current journal and preferred weekly aliases. [State](../src/templates/DailyNotesTimeline/state.ts) normalizes shared visibility, order and sort, plus leaf-local category and kinds. Settings migration currently imports that normalizer. Search text, page size in use, preview cache and rendered children belong to the view.
+PeriodicNoteLinker indexes all journals. `periodicNotes()` projects the current journal and preferred weekly aliases. [State](../src/templates/DailyNotesTimeline/state.ts) normalizes shared visibility, order and sort, plus leaf-local category and kinds. Settings migration currently imports that normalizer. Search text, page size in use, expanded note paths, preview cache and rendered children belong to the view.
 
 The search scans candidates for exact totals. Missing metadata can mean pending. Check result identity after each await, release obsolete render children and validate cached previews by file, path, time, size, metadata and category. The first matching page shares the bounded cache. Source refresh clears it.
 
 ## API
 
 [ApiService](../src/services/ApiService/index.ts) freezes `plugin.api` and reads settings through callbacks. Incoming native dates denote instants interpreted in Tehran. Returned dates use UTC noon. `dateToEvents` requests all built-in categories independently of sidebar filters and respects custom-event visibility.
+
+Call `plugin.api.getNoteSettings()` for a fresh snapshot of naming rules, `profiles` and the device's `activeProfile`. Each profile has an ID, name and `notes` with output and template paths for all five periods. Weekly `YYYY-[W]WW` denotes the week year and padded week according to `weekCalculation`.

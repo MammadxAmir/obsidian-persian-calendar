@@ -73,3 +73,33 @@ it("represents current time as a ZonedDateTime and today's date as a CalendarDat
 	expect(todayTehran().toString()).toBe("2025-03-21");
 	expect("hour" in todayTehran()).toBe(false);
 });
+
+import { DEFAULT_SETTING } from "src/constants/setting";
+import { noteStorage } from "src/services/profiles";
+
+it("returns detached periodic settings and follows the device selection", () => {
+	const notes = {
+		...noteStorage(DEFAULT_SETTING),
+		dailyNotesPath: "Work",
+		weeklyTemplatePath: "W.md",
+	};
+	const setting = {
+		...DEFAULT_SETTING,
+		profiles: {
+			version: 1 as const,
+			defaultProfile: { id: "default", name: "Home" },
+			additional: [{ id: "work", name: "Work", notes }],
+		},
+	};
+	let selected = "work";
+	const api = new ApiService(
+		() => setting,
+		undefined,
+		() => selected,
+	).build();
+	const snapshot = api.getNoteSettings()!;
+	expect(snapshot.activeProfile.notes).toEqual(notes);
+	expect(snapshot.profiles).toHaveLength(2);
+	snapshot.activeProfile.notes.dailyNotesPath = "changed";
+	selected = "default";
+});

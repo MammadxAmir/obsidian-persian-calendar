@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-persian-calendar",
-	"version": "6.1.5",
+	"version": "6.3.5",
 	"description": "Persian/Jalali calendar integration featuring dynamic note paths, placeholders, API access, and event display.",
 	"keywords": [
 		"calendar",
@@ -64,6 +64,7 @@
 	"dependencies": {
 		"@internationalized/date": "^3.12.4",
 		"iran-estehlal": "^1.0.1",
+		"persian-date-engine": "^1.0.1",
 		"persian-holidays": "^2.1.0"
 	},
 	"devDependencies": {
